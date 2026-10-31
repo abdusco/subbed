@@ -86,6 +86,73 @@ func (c *Client) Post(ctx context.Context, path string, payload any) (Response, 
 	})
 }
 
+type TranslateTitleParams struct {
+	Model    string
+	Title    string
+	Language string
+}
+
+type TranslateTitleResult struct {
+	Title   string
+	CostUSD float64
+}
+
+// TranslateTitle translates a video title separately from subtitle cues.
+func (c *Client) TranslateTitle(ctx context.Context, p TranslateTitleParams) (TranslateTitleResult, error) {
+	input, _ := json.Marshal(p.Title) // strings always marshal successfully
+	prompt := fmt.Sprintf(`Translate the following video title into %s. Keep it natural as a video title, preserving names, meaning and tone. Return only a JSON object in the form {"translations":[{"index":1,"text":"..."}]}.
+
+Title: %s`, p.Language, input)
+	translated, err := c.translateJSON(ctx, translateJSONParams{Model: p.Model, Prompt: prompt, Expected: 1})
+	if err != nil {
+		return TranslateTitleResult{CostUSD: translated.CostUSD}, fmt.Errorf("title translation failed: %w", err)
+	}
+	return TranslateTitleResult{Title: translated.Texts[0], CostUSD: translated.CostUSD}, nil
+}
+
+type translateJSONParams struct {
+	Model    string
+	Prompt   string
+	Expected int
+}
+
+type translateJSONResult struct {
+	Texts   []string
+	CostUSD float64
+}
+
+// translateJSON retries invalid model responses separately from transport errors and tracks all reported costs.
+func (c *Client) translateJSON(ctx context.Context, p translateJSONParams) (translateJSONResult, error) {
+	var cost float64
+	attempt := 0
+	translated, err := retry(ctx, maxValidationAttempts, func(int) time.Duration { return 0 }, func() ([]string, bool, error) {
+		attempt++
+		response, err := c.Post(ctx, "/chat/completions", map[string]any{
+			"model": p.Model, "temperature": 0.2,
+			"response_format": map[string]string{"type": "json_object"},
+			"messages":        []map[string]string{{"role": "user", "content": p.Prompt}},
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		cost += response.CostUSD
+		if response.Status != 200 {
+			return nil, false, fmt.Errorf("translation failed with status %d: %.300s", response.Status, response.Body)
+		}
+		reply, err := replyContent(response.Body)
+		var result []string
+		if err == nil {
+			result, err = parseTranslations(reply, p.Expected)
+		}
+		if err == nil {
+			return result, false, nil
+		}
+		logger.FromCtx(ctx).Warn(fmt.Sprintf("Invalid response (%s), attempt %d/%d", err, attempt, maxValidationAttempts))
+		return nil, true, err
+	})
+	return translateJSONResult{Texts: translated, CostUSD: cost}, err
+}
+
 // retry runs call up to attempts times. call reports whether its error is worth retrying; between attempts it
 // waits backoff(attempt). It stops early on success, a non-retryable error or a done context, and returns the
 // last error once attempts run out.

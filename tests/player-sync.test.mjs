@@ -5,6 +5,29 @@ import vm from "node:vm";
 
 import { cuesAt, renderCues } from "../static/player/subtitles.js";
 
+test("selected subtitle controls the title with an original-title fallback", async () => {
+    let createPlayer;
+    const document = { fullscreenEnabled: false, title: "", addEventListener: (_name, callback) => callback() };
+    const source = await readFile(new URL("../static/player/app.js", import.meta.url), "utf8");
+    vm.runInNewContext(source.replace(/^import .*;\n/gm, ""), {
+        cuesAt, renderCues, document,
+        Alpine: { data: (_name, factory) => { createPlayer = factory; } },
+        location: { origin: "https://example.com" },
+    });
+    const app = createPlayer();
+    app.originalTitle = "Original";
+    app.tracks = [
+        { id: "1", language: "tr", title: "Türkçe", cues: [] },
+        { id: "2", language: "en", title: "", cues: [] },
+    ];
+    for (const [id, expected] of [["1", "Türkçe"], ["2", "Original"], ["off", "Original"]]) {
+        app.trackId = id;
+        app.onTrackChange();
+        assert.equal(app.title, expected);
+        assert.equal(document.title, `${expected} – subbed`);
+    }
+});
+
 test("subtitles follow iframe seeks while paused and buffering", async () => {
     let createPlayer;
     let events;

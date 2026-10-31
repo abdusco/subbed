@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS subtitles (
 	language TEXT NOT NULL,
 	type TEXT NOT NULL,
 	content TEXT NOT NULL,
+	title TEXT,
 	UNIQUE (video_id, language),
 	FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE
 );
@@ -175,7 +176,7 @@ func (r *Repository) GetVideoByURL(ctx context.Context, videoID string) (*Video,
 func (r *Repository) GetSubtitle(ctx context.Context, videoID int, language string) (*Subtitle, error) {
 	var subtitle Subtitle
 	found, err := r.db.From("subtitles").
-		Select("id", "video_id", "language", "type", "content").
+		Select("id", "video_id", "language", "type", "content", "title").
 		Where(goqu.C("video_id").Eq(videoID), goqu.C("language").Eq(language)).
 		ScanStructContext(ctx, &subtitle)
 	if err != nil {
@@ -191,7 +192,7 @@ func (r *Repository) GetSubtitle(ctx context.Context, videoID int, language stri
 func (r *Repository) GetSubtitlesByVideoID(ctx context.Context, videoID int) ([]Subtitle, error) {
 	var subtitles []Subtitle
 	err := r.db.From("subtitles").
-		Select("id", "video_id", "language", "type", "content").
+		Select("id", "video_id", "language", "type", "content", "title").
 		Where(goqu.C("video_id").Eq(videoID)).
 		Order(goqu.C("id").Asc()).
 		ScanStructsContext(ctx, &subtitles)
@@ -326,6 +327,26 @@ func (r *Repository) SaveSubtitle(ctx context.Context, videoID int, language, su
 		return fmt.Errorf("failed to save subtitle: %w", err)
 	}
 
+	return nil
+}
+
+type SaveTranslatedSubtitleParams struct {
+	VideoID  int
+	Language string
+	Content  string
+	Title    string
+}
+
+// SaveTranslatedSubtitle commits the subtitle and its translated title together.
+func (r *Repository) SaveTranslatedSubtitle(ctx context.Context, p SaveTranslatedSubtitleParams) error {
+	_, err := r.db.Insert("subtitles").
+		Rows(goqu.Record{"video_id": p.VideoID, "language": p.Language, "type": "srt", "content": p.Content, "title": p.Title}).
+		OnConflict(goqu.DoUpdate("video_id, language", goqu.Record{
+			"type": goqu.L("excluded.type"), "content": goqu.L("excluded.content"), "title": goqu.L("excluded.title"),
+		})).Executor().ExecContext(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to save subtitle: %w", err)
+	}
 	return nil
 }
 

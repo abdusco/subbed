@@ -2,7 +2,7 @@ import { resolveLanguage, translate } from "./i18n.js";
 import { cuesAt, languageFromLocation, parseSubtitles, renderCues, urlFromLocation, videoIdFromUrl } from "./subtitles.js";
 
 /** @typedef {import("./subtitles.js").Cue} Cue */
-/** @typedef {{ id: string, language: string, label: string, cues: Cue[] }} Track */
+/** @typedef {{ id: string, language: string, label: string, title: string, cues: Cue[] }} Track */
 /** @typedef {"system" | "light" | "dark"} ThemePreference */
 /** @typedef {{ key: string, params?: Record<string, string | number> }} Message */
 
@@ -121,7 +121,8 @@ document.addEventListener("alpine:init", () => {
         /** @type {Message | null} */
         error: null,
         videoId: "",
-        title: "",
+        originalTitle: "",
+        get title() { return this.track?.title || this.originalTitle; },
         /** @type {Track[]} */
         tracks: [],
         trackId: OFF,
@@ -166,7 +167,7 @@ document.addEventListener("alpine:init", () => {
         reset() {
             this.disposePlayer();
             this.videoId = "";
-            this.title = "";
+            this.originalTitle = "";
             this.tracks = [];
             this.trackId = OFF;
             this.error = null;
@@ -250,7 +251,7 @@ document.addEventListener("alpine:init", () => {
                 const response = await fetch(`/api/video?url=${encodeURIComponent(canonical)}`);
                 if (response.status !== 404 && !response.ok) throw new HttpError(response.status);
                 const data = response.ok ? await response.json() : { video: { title: "" }, subtitles: [] };
-                this.title = data.video.title;
+                this.originalTitle = data.video.title;
                 this.tracks = this.buildTracks(data.subtitles);
                 this.trackId = this.pickTrack(language);
                 this.videoId = id;
@@ -268,7 +269,7 @@ document.addEventListener("alpine:init", () => {
         },
 
         /**
-         * @param {{ id: number, language: string, content: string }[]} subtitles
+         * @param {{ id: number, language: string, content: string, title?: string | null }[]} subtitles
          * @returns {Track[]}
          */
         buildTracks(subtitles) {
@@ -289,6 +290,7 @@ document.addEventListener("alpine:init", () => {
                     return {
                         id: String(subtitle.id),
                         language: subtitle.language,
+                        title: subtitle.title || "",
                         label: count > 1 ? `${name} (${count})` : name,
                         cues,
                     };
@@ -400,6 +402,7 @@ document.addEventListener("alpine:init", () => {
 
         onTrackChange() {
             storage.set(STORAGE_KEYS.subtitleLanguage, this.track ? this.track.language : OFF);
+            document.title = this.title ? `${this.title} – subbed` : "subbed";
             shownCues = [];
             this.tick();
         },

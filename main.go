@@ -43,11 +43,12 @@ type Video struct {
 }
 
 type Subtitle struct {
-	ID       int    `json:"id" db:"id"`
-	VideoID  int    `json:"video_id" db:"video_id"`
-	Language string `json:"language" db:"language"`
-	Type     string `json:"type" db:"type"`
-	Content  string `json:"content" db:"content"`
+	ID       int     `json:"id" db:"id"`
+	VideoID  int     `json:"video_id" db:"video_id"`
+	Language string  `json:"language" db:"language"`
+	Type     string  `json:"type" db:"type"`
+	Content  string  `json:"content" db:"content"`
+	Title    *string `json:"title" db:"title"`
 }
 
 type VideoResponse struct {

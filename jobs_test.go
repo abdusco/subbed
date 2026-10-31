@@ -89,6 +89,10 @@ func (f *fakeTools) Translate(ctx context.Context, model string, cues []subtitle
 	return subtitle.TranslateResult{Cues: prefixCues(cues, language+": ")}, nil
 }
 
+func (f *fakeTools) TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error) {
+	return subtitle.TranslateTitleResult{Title: p.Language + ": " + p.Title}, nil
+}
+
 func prefixCues(cues []subtitle.Cue, prefix string) []subtitle.Cue {
 	translated := make([]subtitle.Cue, len(cues))
 	for position, cue := range cues {
@@ -306,6 +310,21 @@ func TestTranslateTranslatesAnExistingSubtitleWithoutDownloading(t *testing.T) {
 	assert.Equal(t, testSRT, contents["en"], "the source is untouched")
 	assert.Contains(t, contents["tr"], "Turkish: Hello")
 	assert.Contains(t, contents["de"], "German: World")
+	video, err := app.repo.GetVideoByID(context.Background(), videoID)
+	require.NoError(t, err)
+	turkish, err := app.repo.GetSubtitle(context.Background(), videoID, "tr")
+	require.NoError(t, err)
+	require.NotNil(t, turkish.Title)
+	assert.Equal(t, "Turkish: "+video.Title, *turkish.Title)
+	assert.NotContains(t, turkish.Content, video.Title)
+	all, err := app.repo.GetSubtitlesByVideoID(context.Background(), videoID)
+	require.NoError(t, err)
+	for _, sub := range all {
+		if sub.Language == "de" {
+			require.NotNil(t, sub.Title)
+			assert.Equal(t, "German: "+video.Title, *sub.Title)
+		}
+	}
 	assert.Equal(t, []string{"Turkish", "German"}, tools.translated)
 	assert.Empty(t, tools.downloads, "no audio is needed")
 	assert.Empty(t, tools.models, "no transcription is needed")

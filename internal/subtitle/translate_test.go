@@ -55,6 +55,34 @@ func decodeChatRequest(t *testing.T, r *http.Request) chatRequest {
 // answerCostUSD is what every completion reports as its cost.
 const answerCostUSD = 0.25
 
+func TestTranslateTitleUsesSeparatePromptAndRetriesInvalidResponse(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var body struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Len(t, body.Messages, 1)
+		assert.Contains(t, body.Messages[0].Content, `Title: "Original title"`)
+		assert.Contains(t, body.Messages[0].Content, "Turkish")
+		if calls == 1 {
+			fmt.Fprint(w, completion(`{"translations":[]}`))
+			return
+		}
+		fmt.Fprint(w, completion(`{"translations":[{"index":1,"text":"Başlık"}]}`))
+	}))
+	defer server.Close()
+	client := NewClient("key", server.URL)
+	result, err := client.TranslateTitle(context.Background(), TranslateTitleParams{Model: "model", Title: "Original title", Language: "Turkish"})
+	require.NoError(t, err)
+	assert.Equal(t, "Başlık", result.Title)
+	assert.Equal(t, 2*answerCostUSD, result.CostUSD)
+	assert.Equal(t, 2, calls)
+}
+
 func completion(content string) string {
 	encoded, _ := json.Marshal(map[string]any{
 		"choices": []any{map[string]any{"message": map[string]string{"content": content}}},

@@ -30,6 +30,7 @@ type jobTools interface {
 	DownloadAudio(ctx context.Context, videoURL, directory, cookiesFile string, progress progressFunc) (string, error)
 	Transcribe(ctx context.Context, model, path, language string, progress progressFunc) (subtitle.Transcript, error)
 	Translate(ctx context.Context, model string, cues []subtitle.Cue, language string, progress progressFunc) (subtitle.TranslateResult, error)
+	TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error)
 }
 
 // aiTools downloads with yt-dlp and calls OpenRouter models.
@@ -60,6 +61,10 @@ func (t aiTools) Translate(ctx context.Context, model string, cues []subtitle.Cu
 	translator := subtitle.NewTranslator(subtitle.NewClient(t.apiKey, ""), model)
 	translator.Progress = func(fraction float64) { progress(fraction, "") }
 	return translator.Translate(ctx, cues, language)
+}
+
+func (t aiTools) TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error) {
+	return subtitle.NewClient(t.apiKey, "").TranslateTitle(ctx, p)
 }
 
 // logCost logs what a step cost; nothing is logged when the model didn't report a cost.
@@ -349,6 +354,10 @@ func (j *JobRunner) translateExisting(ctx context.Context, job *Job) error {
 
 func (j *JobRunner) translate(ctx context.Context, videoID int, srt, target string, progress progressFunc) error {
 	log := logger.FromCtx(ctx)
+	video, err := j.repo.GetVideoByID(ctx, videoID)
+	if err != nil {
+		return err
+	}
 	cues, err := subtitle.ParseSRT(srt)
 	if err != nil {
 		return err
@@ -359,12 +368,23 @@ func (j *JobRunner) translate(ctx context.Context, videoID int, srt, target stri
 		return err
 	}
 	log.Info("Translating with " + model)
+	titleResult, err := j.tools.TranslateTitle(ctx, subtitle.TranslateTitleParams{Model: model, Title: video.Title, Language: languageName(target)})
+	logCost(log, "Title translation", titleResult.CostUSD)
+	if err != nil {
+		return fmt.Errorf("translate title: %w", err)
+	}
+	if strings.TrimSpace(titleResult.Title) == "" {
+		return errors.New("translation did not include the video title")
+	}
 	translated, err := j.tools.Translate(ctx, model, cues, languageName(target), progress)
 	logCost(log, "Translation", translated.CostUSD) // a failed translation was charged, too
 	if err != nil {
 		return err
 	}
-	if err := j.repo.SaveSubtitle(ctx, videoID, target, "srt", subtitle.RenderSRT(translated.Cues)); err != nil {
+	if len(translated.Cues) != len(cues) {
+		return errors.New("translation did not include all subtitle cues")
+	}
+	if err := j.repo.SaveTranslatedSubtitle(ctx, SaveTranslatedSubtitleParams{VideoID: videoID, Language: target, Content: subtitle.RenderSRT(translated.Cues), Title: titleResult.Title}); err != nil {
 		return err
 	}
 	log.Info("Saved the " + target + " subtitle")
