@@ -38,7 +38,7 @@ func (s *jobLogSink) Handle(ctx context.Context, record slog.Record) error {
 		message = string([]rune(message)[:maxLogMessageRunes]) + "…"
 	}
 	// a canceled job can't write anymore, which is no cause for a warning
-	if err := s.repo.AddJobLog(ctx, s.jobID, level, message); err != nil && ctx.Err() == nil {
+	if err := s.repo.AddJobLog(ctx, AddJobLogParams{JobID: s.jobID, Level: level, Message: message}); err != nil && ctx.Err() == nil {
 		s.server.Warn("Couldn't save a job log line", "job", s.jobID, "error", err)
 	}
 	return nil

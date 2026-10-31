@@ -108,7 +108,7 @@ func TestSaveCookiesRejectsTooManyCookies(t *testing.T) {
 		fmt.Fprintf(&text, ".a.com\tTRUE\t/\tFALSE\t0\tname%d\tv%d\n", number, number)
 	}
 	app := newTestApp(t)
-	rec := app.putJSON("/api/admin/cookies", map[string]string{"cookies": text.String()}, true)
+	rec := app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": text.String()}, Authed: true})
 	assert.Equal(t, 400, rec.Code)
 	assert.Equal(t, "Too many cookies", errorMessage(t, rec))
 	stored, err := app.repo.ListCookies(context.Background())
@@ -145,19 +145,25 @@ func TestWriteCookieFileIsPrivateAndRemovable(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the file is removed")
 }
 
-func (a *testApp) putJSON(path string, payload any, authed bool) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(payload)
-	return a.do(http.MethodPut, path, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}, authed)
+type putJSONParams struct {
+	Path    string
+	Payload any
+	Authed  bool
+}
+
+func (a *testApp) putJSON(p putJSONParams) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(p.Payload)
+	return a.do(http.MethodPut, p.Path, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}, p.Authed)
 }
 
 func TestCookieEndpoints(t *testing.T) {
 	app := newTestApp(t)
 
-	assert.Equal(t, 401, app.putJSON("/api/admin/cookies", map[string]string{"cookies": sampleCookies}, false).Code, "put without login")
+	assert.Equal(t, 401, app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": sampleCookies}}).Code, "put without login")
 	assert.Equal(t, 401, app.do(http.MethodGet, "/api/admin/cookies", nil, nil, false).Code, "get without login")
 	assert.JSONEq(t, `{"count":0,"domains":[]}`, app.do(http.MethodGet, "/api/admin/cookies", nil, nil, true).Body.String())
 
-	rec := app.putJSON("/api/admin/cookies", map[string]string{"cookies": sampleCookies}, true)
+	rec := app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": sampleCookies}, Authed: true})
 	assert.Equal(t, 200, rec.Code)
 	assert.JSONEq(t, `{"count":4,"domains":["google.com","www.youtube.com","youtube.com"]}`, rec.Body.String())
 	// values never leave the server
@@ -168,7 +174,7 @@ func TestCookieEndpoints(t *testing.T) {
 
 	// submitting again upserts
 	update := ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\trotated\n"
-	rec = app.putJSON("/api/admin/cookies", map[string]string{"cookies": update}, true)
+	rec = app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": update}, Authed: true})
 	assert.Equal(t, 200, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"count":4`)
 	stored, err := app.repo.ListCookies(context.Background())
@@ -184,12 +190,12 @@ func TestCookieEndpoints(t *testing.T) {
 		"empty":       map[string]string{"cookies": ""},
 		"wrong shape": map[string]int{"cookies": 5},
 	} {
-		rec := app.putJSON("/api/admin/cookies", payload, true)
+		rec := app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: payload, Authed: true})
 		assert.Equal(t, 400, rec.Code, "%s: %s", name, rec.Body.String())
 	}
-	rec = app.putJSON("/api/admin/cookies", map[string]string{"cookies": "bad line"}, true)
+	rec = app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": "bad line"}, Authed: true})
 	assert.True(t, strings.HasPrefix(errorMessage(t, rec), "Invalid cookies: line 1"))
-	assert.Equal(t, 413, app.putJSON("/api/admin/cookies", map[string]string{"cookies": strings.Repeat("x", maxCookiesBytes+1)}, true).Code, "oversized")
+	assert.Equal(t, 413, app.putJSON(putJSONParams{Path: "/api/admin/cookies", Payload: map[string]string{"cookies": strings.Repeat("x", maxCookiesBytes+1)}, Authed: true}).Code, "oversized")
 	stored, err = app.repo.ListCookies(context.Background())
 	require.NoError(t, err)
 	assert.Len(t, stored, 4, "a rejected request changes nothing")
@@ -204,7 +210,7 @@ func TestSettingsEndpoints(t *testing.T) {
 	app := newTestApp(t)
 
 	assert.Equal(t, 401, app.do(http.MethodGet, "/api/admin/settings", nil, nil, false).Code, "get without login")
-	assert.Equal(t, 401, app.putJSON("/api/admin/settings", map[string]string{"transcribe_model": "x/y"}, false).Code, "put without login")
+	assert.Equal(t, 401, app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"transcribe_model": "x/y"}}).Code, "put without login")
 
 	read := func() settingsResponse {
 		var settings settingsResponse
@@ -221,7 +227,7 @@ func TestSettingsEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "openai/whisper-large-v3-turbo", model, "the default applies")
 
-	rec := app.putJSON("/api/admin/settings", map[string]string{"transcribe_model": "  openai/whisper-large-v3  "}, true)
+	rec := app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"transcribe_model": "  openai/whisper-large-v3  "}, Authed: true})
 	assert.Equal(t, 200, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"transcribe_model":"openai/whisper-large-v3"`)
 	model, err = app.repo.transcribeModel(context.Background())
@@ -230,13 +236,13 @@ func TestSettingsEndpoints(t *testing.T) {
 	assert.Equal(t, model, read().TranscribeModel)
 
 	// a request without the field changes nothing
-	assert.Equal(t, 200, app.putJSON("/api/admin/settings", map[string]string{}, true).Code)
+	assert.Equal(t, 200, app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{}, Authed: true}).Code)
 	assert.Equal(t, "openai/whisper-large-v3", read().TranscribeModel)
 	for name, bad := range map[string]string{"space inside": "two words", "newline": "a\nb", "too long": strings.Repeat("m", maxModelLen+1)} {
-		assert.Equal(t, 400, app.putJSON("/api/admin/settings", map[string]string{"transcribe_model": bad}, true).Code, name)
+		assert.Equal(t, 400, app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"transcribe_model": bad}, Authed: true}).Code, name)
 	}
 
 	// an empty model restores the default
-	assert.Equal(t, 200, app.putJSON("/api/admin/settings", map[string]string{"transcribe_model": " "}, true).Code)
+	assert.Equal(t, 200, app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"transcribe_model": " "}, Authed: true}).Code)
 	assert.Empty(t, read().TranscribeModel)
 }

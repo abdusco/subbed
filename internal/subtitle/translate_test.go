@@ -39,7 +39,6 @@ func decodeChatRequest(t *testing.T, r *http.Request) chatRequest {
 	}
 	prompt := body.Messages[0].Content
 	_, input, _ := strings.Cut(prompt, "Input:\n")
-	input, _, _ = strings.Cut(input, "\n\nYour previous answer")
 	var parsed struct {
 		Before []string `json:"context_before"`
 		Items  []struct {
@@ -178,7 +177,7 @@ func TestTranslateReportsProgressPerBatch(t *testing.T) {
 	assert.ElementsMatch(t, []float64{1.0 / 3, 2.0 / 3, 1}, fractions, "one report per batch")
 }
 
-func TestTranslateRetriesAnInvalidReplyWithTheProblem(t *testing.T) {
+func TestTranslateRetriesAnInvalidReply(t *testing.T) {
 	var prompts []string
 	translator := newTestTranslator(t, func(request chatRequest, call int, w http.ResponseWriter) {
 		prompts = append(prompts, request.Prompt)
@@ -194,8 +193,7 @@ func TestTranslateRetriesAnInvalidReplyWithTheProblem(t *testing.T) {
 	assert.Equal(t, "ok:line 1", got.Cues[0].Text)
 	assert.Equal(t, 2*answerCostUSD, got.CostUSD, "the invalid reply was charged, too")
 	require.Len(t, prompts, 2)
-	assert.NotContains(t, prompts[0], "previous answer")
-	assert.Contains(t, prompts[1], "Your previous answer was invalid: expected 2 translations, got 1")
+	assert.Equal(t, prompts[0], prompts[1])
 }
 
 func TestTranslateGivesUpAfterRepeatedInvalidReplies(t *testing.T) {

@@ -21,14 +21,19 @@ const (
 	maxModelLen            = 200
 )
 
-// GetSetting returns a stored setting; the bool is false when it was never set.
-func (r *Repository) GetSetting(ctx context.Context, key string) (string, bool, error) {
+type GetSettingResult struct {
+	Value string
+	Found bool
+}
+
+// GetSetting returns a stored setting; Found is false when it was never set.
+func (r *Repository) GetSetting(ctx context.Context, key string) (GetSettingResult, error) {
 	var value string
 	found, err := r.db.From("settings").Select("value").Where(goqu.C("key").Eq(key)).ScanValContext(ctx, &value)
 	if err != nil {
-		return "", false, fmt.Errorf("failed to read setting %s: %w", key, err)
+		return GetSettingResult{}, fmt.Errorf("failed to read setting %s: %w", key, err)
 	}
-	return value, found, nil
+	return GetSettingResult{Value: value, Found: found}, nil
 }
 
 // SetSetting stores a setting, replacing its previous value.
@@ -55,11 +60,11 @@ func (r *Repository) DeleteSetting(ctx context.Context, key string) error {
 
 // transcribeModel is the speech-to-text model to use: the one the admin chose, else the default.
 func (r *Repository) transcribeModel(ctx context.Context) (string, error) {
-	model, found, err := r.GetSetting(ctx, settingTranscribeModel)
-	if err != nil || !found || model == "" {
+	model, err := r.GetSetting(ctx, settingTranscribeModel)
+	if err != nil || !model.Found || model.Value == "" {
 		return subtitle.DefaultTranscribeModel, err
 	}
-	return model, nil
+	return model.Value, nil
 }
 
 type settingsResponse struct {
@@ -72,19 +77,19 @@ type settingsResponse struct {
 
 // translateModel uses the saved choice, then the built-in default.
 func (r *Repository) translateModel(ctx context.Context) (string, error) {
-	model, _, err := r.GetSetting(ctx, settingTranslateModel)
-	return cmp.Or(model, subtitle.DefaultTranslateModel), err
+	model, err := r.GetSetting(ctx, settingTranslateModel)
+	return cmp.Or(model.Value, subtitle.DefaultTranslateModel), err
 }
 
 func readSettings(ctx context.Context, repo *Repository) (settingsResponse, error) {
-	model, _, err := repo.GetSetting(ctx, settingTranscribeModel)
+	model, err := repo.GetSetting(ctx, settingTranscribeModel)
 	if err != nil {
 		return settingsResponse{}, err
 	}
-	translateModel, _, err := repo.GetSetting(ctx, settingTranslateModel)
+	translateModel, err := repo.GetSetting(ctx, settingTranslateModel)
 	return settingsResponse{
-		TranscribeModel: model, TranscribeModelDefault: subtitle.DefaultTranscribeModel,
-		TranslateModel: translateModel, TranslateModelDefault: subtitle.DefaultTranslateModel,
+		TranscribeModel: model.Value, TranscribeModelDefault: subtitle.DefaultTranscribeModel,
+		TranslateModel: translateModel.Value, TranslateModelDefault: subtitle.DefaultTranslateModel,
 	}, err
 }
 

@@ -46,47 +46,47 @@ type fakeTools struct {
 
 func (f *fakeTools) Ready() error { return f.ready }
 
-func (f *fakeTools) DownloadAudio(ctx context.Context, videoURL, directory, cookiesFile string, progress progressFunc) (string, error) {
+func (f *fakeTools) DownloadAudio(ctx context.Context, p DownloadAudioParams) (string, error) {
 	f.mutex.Lock()
-	f.downloads = append(f.downloads, videoURL)
-	f.cookiesFile = cookiesFile
-	if cookiesFile != "" {
-		content, _ := os.ReadFile(cookiesFile)
+	f.downloads = append(f.downloads, p.VideoURL)
+	f.cookiesFile = p.CookiesFile
+	if p.CookiesFile != "" {
+		content, _ := os.ReadFile(p.CookiesFile)
 		f.cookiesSeen = string(content)
 	}
 	f.mutex.Unlock()
 	if f.download != nil {
-		return f.download(ctx, videoURL, cookiesFile, progress)
+		return f.download(ctx, p.VideoURL, p.CookiesFile, p.Progress)
 	}
 	logger.FromCtx(ctx).Debug("yt-dlp: [youtube] Downloading webpage")
-	progress(1, "")
-	return directory + "/abc.opus", nil
+	p.Progress(1, "")
+	return p.Directory + "/abc.opus", nil
 }
 
-func (f *fakeTools) Transcribe(ctx context.Context, model, path, language string, progress progressFunc) (subtitle.Transcript, error) {
+func (f *fakeTools) Transcribe(ctx context.Context, p TranscribeParams) (subtitle.Transcript, error) {
 	f.mutex.Lock()
-	f.models = append(f.models, model)
-	f.languages = append(f.languages, language)
+	f.models = append(f.models, p.Model)
+	f.languages = append(f.languages, p.Language)
 	f.mutex.Unlock()
 	if f.transcribe != nil {
-		return f.transcribe(ctx, model, language, progress)
+		return f.transcribe(ctx, p.Model, p.Language, p.Progress)
 	}
 	logger.FromCtx(ctx).Debug("Transcribing chunk 1/1")
-	progress(1, "Transcribing chunk 1/1")
+	p.Progress(1, "Transcribing chunk 1/1")
 	return subtitle.Transcript{SRT: testSRT, Language: "en", Cues: 2}, nil
 }
 
-func (f *fakeTools) Translate(ctx context.Context, model string, cues []subtitle.Cue, language string, progress progressFunc) (subtitle.TranslateResult, error) {
+func (f *fakeTools) Translate(ctx context.Context, p TranslateParams) (subtitle.TranslateResult, error) {
 	f.mutex.Lock()
-	f.translated = append(f.translated, language)
-	f.translateModels = append(f.translateModels, model)
+	f.translated = append(f.translated, p.Language)
+	f.translateModels = append(f.translateModels, p.Model)
 	f.mutex.Unlock()
 	if f.translate != nil {
-		translated, err := f.translate(ctx, cues, language, progress)
+		translated, err := f.translate(ctx, p.Cues, p.Language, p.Progress)
 		return subtitle.TranslateResult{Cues: translated}, err
 	}
-	progress(1, "")
-	return subtitle.TranslateResult{Cues: prefixCues(cues, language+": ")}, nil
+	p.Progress(1, "")
+	return subtitle.TranslateResult{Cues: prefixCues(p.Cues, p.Language+": ")}, nil
 }
 
 func (f *fakeTools) TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error) {
@@ -112,9 +112,15 @@ func newJobApp(t *testing.T, tools *fakeTools) (*testApp, *JobRunner) {
 	return app, runner
 }
 
-func (a *testApp) postJSON(path string, payload any, authed bool) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(payload)
-	return a.do(http.MethodPost, path, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}, authed)
+type postJSONParams struct {
+	Path    string
+	Payload any
+	Authed  bool
+}
+
+func (a *testApp) postJSON(p postJSONParams) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(p.Payload)
+	return a.do(http.MethodPost, p.Path, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}, p.Authed)
 }
 
 // addTestVideo adds a video and returns its id.
@@ -128,11 +134,11 @@ func addTestVideo(t *testing.T, app *testApp) int {
 }
 
 func transcribeRequest(app *testApp, videoID int, payload any) *httptest.ResponseRecorder {
-	return app.postJSON(fmt.Sprintf("/api/admin/videos/%d/transcribe", videoID), payload, true)
+	return app.postJSON(postJSONParams{Path: fmt.Sprintf("/api/admin/videos/%d/transcribe", videoID), Payload: payload, Authed: true})
 }
 
 func translateRequest(app *testApp, videoID int, payload any) *httptest.ResponseRecorder {
-	return app.postJSON(fmt.Sprintf("/api/admin/videos/%d/translate", videoID), payload, true)
+	return app.postJSON(postJSONParams{Path: fmt.Sprintf("/api/admin/videos/%d/translate", videoID), Payload: payload, Authed: true})
 }
 
 func decodeJob(t *testing.T, rec *httptest.ResponseRecorder) Job {
@@ -145,7 +151,7 @@ func decodeJob(t *testing.T, rec *httptest.ResponseRecorder) Job {
 // storeEnglishSubtitle uploads an English subtitle the way the admin would.
 func storeEnglishSubtitle(t *testing.T, app *testApp, videoID int, language string) {
 	t.Helper()
-	rec := app.upload(strconv.Itoa(videoID), language, "srt", "a.srt", testSRT)
+	rec := app.upload(uploadParams{VideoID: strconv.Itoa(videoID), Language: language, FileType: "srt", Filename: "a.srt", Content: testSRT})
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 }
 
@@ -162,7 +168,7 @@ func subtitleContents(t *testing.T, app *testApp, videoID int) map[string]string
 
 func logOf(t *testing.T, app *testApp, jobID int64) string {
 	t.Helper()
-	logs, err := app.repo.ListJobLogs(context.Background(), jobID, 0, 1000)
+	logs, err := app.repo.ListJobLogs(context.Background(), ListJobLogsParams{JobID: jobID, Limit: 1000})
 	require.NoError(t, err)
 	lines := make([]string, len(logs))
 	for position, line := range logs {
@@ -237,7 +243,7 @@ func TestTranscribeUsesTheConfiguredModelAndSourceLanguage(t *testing.T) {
 func TestTranscribeReplacesAnExistingSubtitle(t *testing.T) {
 	app, runner := newJobApp(t, &fakeTools{})
 	videoID := addTestVideo(t, app)
-	rec := app.upload(strconv.Itoa(videoID), "en", "srt", "a.srt", "1\n00:00:01,000 --> 00:00:02,000\nmanual\n")
+	rec := app.upload(uploadParams{VideoID: strconv.Itoa(videoID), Language: "en", FileType: "srt", Filename: "a.srt", Content: "1\n00:00:01,000 --> 00:00:02,000\nmanual\n"})
 	require.Equal(t, 200, rec.Code)
 
 	transcribeRequest(app, videoID, map[string]any{})
@@ -403,7 +409,7 @@ func TestJobRequestValidation(t *testing.T) {
 	transcribePath := fmt.Sprintf("/api/admin/videos/%d/transcribe", videoID)
 	translatePath := fmt.Sprintf("/api/admin/videos/%d/translate", videoID)
 	for _, path := range []string{transcribePath, translatePath} {
-		assert.Equal(t, 401, app.postJSON(path, map[string]any{}, false).Code, "%s without login", path)
+		assert.Equal(t, 401, app.postJSON(postJSONParams{Path: path, Payload: map[string]any{}}).Code, "%s without login", path)
 	}
 
 	tooMany := make([]string, maxTargetLanguages+1)
@@ -430,7 +436,7 @@ func TestJobRequestValidation(t *testing.T) {
 		"translate: too many languages": {translatePath, map[string]any{"source_language": "en", "languages": tooMany}, 400, "Too many languages"},
 		"translate: wrong json type":    {translatePath, map[string]any{"source_language": "en", "languages": "tr"}, 400, "Invalid request"},
 	} {
-		rec := app.postJSON(tc.path, tc.payload, true)
+		rec := app.postJSON(postJSONParams{Path: tc.path, Payload: tc.payload, Authed: true})
 		assert.Equal(t, tc.status, rec.Code, "%s: %s", name, rec.Body.String())
 		assert.Equal(t, tc.message, errorMessage(t, rec), name)
 	}
@@ -537,11 +543,11 @@ func TestJobProgressMapsWorkOntoItsPartOfTheJobAndNeverGoesBack(t *testing.T) {
 	ctx := context.Background()
 	app, _ := newJobApp(t, &fakeTools{})
 	videoID := addTestVideo(t, app)
-	id, err := app.repo.CreateJob(ctx, jobTranscribe, videoID, nil, "")
+	id, err := app.repo.CreateJob(ctx, CreateJobParams{Kind: jobTranscribe, VideoID: videoID})
 	require.NoError(t, err)
 	progress := &jobProgress{repo: app.repo, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), jobID: id}
 
-	half := progress.span(ctx, 0.2, 0.6, "Working")
+	half := progress.span(ctx, spanParams{From: 0.2, To: 0.6, DefaultStage: "Working"})
 	half(0.5, "")
 	percent, stage := progressOf(t, app, id)
 	assert.Equal(t, 40, percent, "half of the span from 20% to 60%")
@@ -765,7 +771,7 @@ func TestDeleteAJobOfAnyKind(t *testing.T) {
 	jobs, err := app.repo.ListJobs(context.Background(), 10)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
-	logs, err := app.repo.ListJobLogs(context.Background(), done.ID, 0, 10)
+	logs, err := app.repo.ListJobLogs(context.Background(), ListJobLogsParams{JobID: done.ID, Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, logs, "the log goes with the job")
 
@@ -792,7 +798,7 @@ func TestDeleteARunningJobStopsItFirst(t *testing.T) {
 	jobs, err := app.repo.ListJobs(context.Background(), 10)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
-	logs, err := app.repo.ListJobLogs(context.Background(), job.ID, 0, 10)
+	logs, err := app.repo.ListJobLogs(context.Background(), ListJobLogsParams{JobID: job.ID, Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, logs, "nothing is written for a job that was deleted")
 	assert.Equal(t, 202, transcribeRequest(app, videoID, map[string]any{}).Code, "the video is free again")
@@ -823,12 +829,12 @@ func TestInterruptedJobsAreFailedOnStart(t *testing.T) {
 	app, runner := newJobApp(t, &fakeTools{})
 	videoID := addTestVideo(t, app)
 	ctx := context.Background()
-	running, err := app.repo.CreateJob(ctx, jobTranscribe, videoID, nil, "")
+	running, err := app.repo.CreateJob(ctx, CreateJobParams{Kind: jobTranscribe, VideoID: videoID})
 	require.NoError(t, err)
 	claimed, err := app.repo.ClaimNextJob(ctx)
 	require.NoError(t, err)
 	require.Equal(t, running, claimed.ID)
-	queued, err := app.repo.CreateJob(ctx, jobTranscribe, videoID, nil, "")
+	queued, err := app.repo.CreateJob(ctx, CreateJobParams{Kind: jobTranscribe, VideoID: videoID})
 	require.NoError(t, err)
 
 	runCtx, stop := context.WithCancel(ctx)
@@ -888,7 +894,7 @@ func TestDeletingAVideoDeletesItsJobs(t *testing.T) {
 	jobs, err := app.repo.ListJobs(context.Background(), 10)
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
-	logs, err := app.repo.ListJobLogs(context.Background(), job.ID, 0, 10)
+	logs, err := app.repo.ListJobLogs(context.Background(), ListJobLogsParams{JobID: job.ID, Limit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, logs)
 }

@@ -15,7 +15,7 @@ import (
 func TestJobLogGoesToTheDatabaseAndTheServerLog(t *testing.T) {
 	app, _ := newJobApp(t, &fakeTools{})
 	videoID := addTestVideo(t, app)
-	id, err := app.repo.CreateJob(context.Background(), jobTranscribe, videoID, nil, "")
+	id, err := app.repo.CreateJob(context.Background(), CreateJobParams{Kind: jobTranscribe, VideoID: videoID})
 	require.NoError(t, err)
 
 	server := &bytes.Buffer{}
@@ -25,7 +25,7 @@ func TestJobLogGoesToTheDatabaseAndTheServerLog(t *testing.T) {
 	log.Debug("yt-dlp: 50%")
 	log.Error("Failed: boom")
 
-	lines, err := app.repo.ListJobLogs(context.Background(), id, 0, 10)
+	lines, err := app.repo.ListJobLogs(context.Background(), ListJobLogsParams{JobID: id, Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, lines, 3)
 	assert.Equal(t, []string{"Downloading audio", "yt-dlp: 50%", "Failed: boom"},

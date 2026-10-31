@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"subbed/internal/youtube"
 )
 
 type fakeYtDlp struct {
@@ -16,8 +17,8 @@ type fakeYtDlp struct {
 
 func (f fakeYtDlp) Version(context.Context) (string, error) { return f.version, f.err }
 
-func (f fakeYtDlp) Update(context.Context) (string, string, error) {
-	return f.version, "Updated yt-dlp to nightly@" + f.version, f.err
+func (f fakeYtDlp) Update(context.Context) (youtube.UpdateResult, error) {
+	return youtube.UpdateResult{Version: f.version, Output: "Updated yt-dlp to nightly@" + f.version}, f.err
 }
 
 func TestYtDlpEndpoints(t *testing.T) {

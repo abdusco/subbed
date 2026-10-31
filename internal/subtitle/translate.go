@@ -84,9 +84,9 @@ func (t *Translator) Translate(ctx context.Context, cues []Cue, language string)
 	for position, batch := range batches {
 		workers.Go(func(ctx context.Context) error {
 			logger.FromCtx(ctx).Debug(fmt.Sprintf("Translating cues %d-%d of %d with %s", batch.start+1, batch.end, len(cues), t.Model))
-			texts, costUSD, err := t.translateBatch(ctx, cues[batch.start:batch.end],
-				cues[max(0, batch.start-contextCues):batch.start], cues[batch.end:min(batch.end+contextCues, len(cues))], language)
-			translations[position], batchCosts[position] = texts, costUSD
+			result, err := t.translateBatch(ctx, translateBatchParams{Cues: cues[batch.start:batch.end],
+				Before: cues[max(0, batch.start-contextCues):batch.start], After: cues[batch.end:min(batch.end+contextCues, len(cues))], Language: language})
+			translations[position], batchCosts[position] = result.Texts, result.CostUSD
 			if err == nil && t.Progress != nil {
 				t.Progress(float64(finished.Add(1)) / float64(len(batches)))
 			}
@@ -114,9 +114,21 @@ func (t *Translator) Translate(ctx context.Context, cues []Cue, language string)
 }
 
 // translateBatch translates one batch, with the before and after cues sent only as context. An invalid reply
-// (wrong count, bad indices, empty text) is retried up to maxValidationAttempts times with the problem appended
-// to the prompt. It returns one text per cue, in order, and the USD charged for all attempts.
-func (t *Translator) translateBatch(ctx context.Context, cues, before, after []Cue, language string) ([]string, float64, error) {
+// (wrong count, bad indices, empty text) is retried up to maxValidationAttempts times. It returns one text per
+// cue, in order, and the USD charged for all attempts.
+type translateBatchParams struct {
+	Cues     []Cue
+	Before   []Cue
+	After    []Cue
+	Language string
+}
+
+type translateBatchResult struct {
+	Texts   []string
+	CostUSD float64
+}
+
+func (t *Translator) translateBatch(ctx context.Context, p translateBatchParams) (translateBatchResult, error) {
 	type item struct {
 		Index int    `json:"index"`
 		Text  string `json:"text"`
@@ -125,50 +137,24 @@ func (t *Translator) translateBatch(ctx context.Context, cues, before, after []C
 		Before []string `json:"context_before"`
 		Items  []item   `json:"items"`
 		After  []string `json:"context_after"`
-	}{Before: texts(before), Items: make([]item, len(cues)), After: texts(after)}
-	for position, cue := range cues {
+	}{Before: texts(p.Before), Items: make([]item, len(p.Cues)), After: texts(p.After)}
+	for position, cue := range p.Cues {
 		input.Items[position] = item{Index: position + 1, Text: cue.Text}
 	}
 	var payload bytes.Buffer
 	encoder := json.NewEncoder(&payload)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(input); err != nil {
-		return nil, 0, err
+		return translateBatchResult{}, err
 	}
-	prompt := fmt.Sprintf(translatePrompt, language, strings.TrimSpace(payload.String()))
+	prompt := fmt.Sprintf(translatePrompt, p.Language, strings.TrimSpace(payload.String()))
 
-	lastProblem := ""
-	costUSD := 0.0
-	for attempt := 1; attempt <= maxValidationAttempts; attempt++ {
-		content := prompt
-		if lastProblem != "" {
-			content += fmt.Sprintf("\n\nYour previous answer was invalid: %s. Return the complete corrected JSON.", lastProblem)
-		}
-		response, err := t.Client.Post(ctx, "/chat/completions", map[string]any{
-			"model":           t.Model,
-			"temperature":     0.2,
-			"response_format": map[string]string{"type": "json_object"},
-			"messages":        []map[string]string{{"role": "user", "content": content}},
-		})
-		if err != nil {
-			return nil, costUSD, err
-		}
-		costUSD += response.CostUSD
-		if response.Status != 200 {
-			return nil, costUSD, fmt.Errorf("translation failed with status %d: %.300s", response.Status, response.Body)
-		}
-
-		reply, err := replyContent(response.Body)
-		if err == nil {
-			var translated []string
-			if translated, err = parseTranslations(reply, len(cues)); err == nil {
-				return translated, costUSD, nil
-			}
-		}
-		lastProblem = err.Error()
-		logger.FromCtx(ctx).Warn(fmt.Sprintf("Invalid response (%s), attempt %d/%d", lastProblem, attempt, maxValidationAttempts))
+	translated, err := t.Client.translateJSON(ctx, translateJSONParams{Model: t.Model, Prompt: prompt, Expected: len(p.Cues)})
+	result := translateBatchResult{Texts: translated.Texts, CostUSD: translated.CostUSD}
+	if err != nil {
+		return result, fmt.Errorf("batch starting at cue %d failed: %w", p.Cues[0].Index, err)
 	}
-	return nil, costUSD, fmt.Errorf("batch starting at cue %d failed: %s", cues[0].Index, lastProblem)
+	return result, nil
 }
 
 func texts(cues []Cue) []string {

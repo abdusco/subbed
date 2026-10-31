@@ -62,10 +62,15 @@ func (s *sessions) sign(expiry string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *sessions) issue() (token string, expires time.Time) {
-	expires = s.now().Add(sessionTTL)
+type issueResult struct {
+	Token   string
+	Expires time.Time
+}
+
+func (s *sessions) issue() issueResult {
+	expires := s.now().Add(sessionTTL)
 	expiry := strconv.FormatInt(expires.Unix(), 10)
-	return expiry + "." + s.sign(expiry), expires
+	return issueResult{Token: expiry + "." + s.sign(expiry), Expires: expires}
 }
 
 func (s *sessions) valid(token string) bool {
@@ -89,16 +94,22 @@ func (s *sessions) checkCredentials(username, password string) bool {
 	return userMatch&passwordMatch == 1
 }
 
-func (s *sessions) setCookie(c echo.Context, value string, expires time.Time) {
-	c.SetCookie(&http.Cookie{
+type setCookieParams struct {
+	Context echo.Context
+	Value   string
+	Expires time.Time
+}
+
+func (s *sessions) setCookie(p setCookieParams) {
+	p.Context.SetCookie(&http.Cookie{
 		Name:     sessionCookie,
-		Value:    value,
+		Value:    p.Value,
 		Path:     "/",
-		Expires:  expires,
+		Expires:  p.Expires,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		// behind a TLS-terminating proxy (ngrok, a reverse proxy) the scheme comes from X-Forwarded-Proto
-		Secure: c.Scheme() == "https",
+		Secure: p.Context.Scheme() == "https",
 	})
 }
 
@@ -146,13 +157,13 @@ func (s *sessions) handleLogin(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Invalid username or password")
 	}
 	logger.FromCtx(c.Request().Context()).Info("Signed in", "ip", c.RealIP())
-	token, expires := s.issue()
-	s.setCookie(c, token, expires)
+	issued := s.issue()
+	s.setCookie(setCookieParams{Context: c, Value: issued.Token, Expires: issued.Expires})
 	return c.NoContent(http.StatusNoContent)
 }
 
 func (s *sessions) handleLogout(c echo.Context) error {
-	s.setCookie(c, "", time.Unix(0, 0))
+	s.setCookie(setCookieParams{Context: c, Expires: time.Unix(0, 0)})
 	return c.NoContent(http.StatusNoContent)
 }
 

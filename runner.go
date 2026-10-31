@@ -23,13 +23,34 @@ const retryClaimAfter = 5 * time.Second
 // progressFunc reports how much of some work is done (0 to 1) and what it is doing. An empty stage keeps the last one.
 type progressFunc = func(fraction float64, stage string)
 
+type DownloadAudioParams struct {
+	VideoURL    string
+	Directory   string
+	CookiesFile string
+	Progress    progressFunc
+}
+
+type TranscribeParams struct {
+	Model    string
+	Path     string
+	Language string
+	Progress progressFunc
+}
+
+type TranslateParams struct {
+	Model    string
+	Cues     []subtitle.Cue
+	Language string
+	Progress progressFunc
+}
+
 // jobTools are the outside services a job uses. They report their own progress as a fraction of what they do.
 type jobTools interface {
 	// Ready reports why jobs cannot run, e.g. a missing API key
 	Ready() error
-	DownloadAudio(ctx context.Context, videoURL, directory, cookiesFile string, progress progressFunc) (string, error)
-	Transcribe(ctx context.Context, model, path, language string, progress progressFunc) (subtitle.Transcript, error)
-	Translate(ctx context.Context, model string, cues []subtitle.Cue, language string, progress progressFunc) (subtitle.TranslateResult, error)
+	DownloadAudio(ctx context.Context, p DownloadAudioParams) (string, error)
+	Transcribe(ctx context.Context, p TranscribeParams) (subtitle.Transcript, error)
+	Translate(ctx context.Context, p TranslateParams) (subtitle.TranslateResult, error)
 	TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error)
 }
 
@@ -46,21 +67,21 @@ func (t aiTools) Ready() error {
 	return nil
 }
 
-func (t aiTools) DownloadAudio(ctx context.Context, videoURL, directory, cookiesFile string, progress progressFunc) (string, error) {
-	return t.ytdlp.DownloadAudio(ctx, videoURL, directory, cookiesFile, func(fraction float64) { progress(fraction, "") })
+func (t aiTools) DownloadAudio(ctx context.Context, p DownloadAudioParams) (string, error) {
+	return t.ytdlp.DownloadAudio(ctx, youtube.DownloadAudioParams{VideoURL: p.VideoURL, Directory: p.Directory, CookiesFile: p.CookiesFile, Progress: func(fraction float64) { p.Progress(fraction, "") }})
 }
 
-func (t aiTools) Transcribe(ctx context.Context, model, path, language string, progress progressFunc) (subtitle.Transcript, error) {
-	transcriber := subtitle.NewTranscriber(subtitle.NewClient(t.apiKey, ""), model)
-	transcriber.Language = language
-	transcriber.Progress = progress
-	return transcriber.Transcribe(ctx, path)
+func (t aiTools) Transcribe(ctx context.Context, p TranscribeParams) (subtitle.Transcript, error) {
+	transcriber := subtitle.NewTranscriber(subtitle.NewClient(t.apiKey, ""), p.Model)
+	transcriber.Language = p.Language
+	transcriber.Progress = p.Progress
+	return transcriber.Transcribe(ctx, p.Path)
 }
 
-func (t aiTools) Translate(ctx context.Context, model string, cues []subtitle.Cue, language string, progress progressFunc) (subtitle.TranslateResult, error) {
-	translator := subtitle.NewTranslator(subtitle.NewClient(t.apiKey, ""), model)
-	translator.Progress = func(fraction float64) { progress(fraction, "") }
-	return translator.Translate(ctx, cues, language)
+func (t aiTools) Translate(ctx context.Context, p TranslateParams) (subtitle.TranslateResult, error) {
+	translator := subtitle.NewTranslator(subtitle.NewClient(t.apiKey, ""), p.Model)
+	translator.Progress = func(fraction float64) { p.Progress(fraction, "") }
+	return translator.Translate(ctx, p.Cues, p.Language)
 }
 
 func (t aiTools) TranslateTitle(ctx context.Context, p subtitle.TranslateTitleParams) (subtitle.TranslateTitleResult, error) {
@@ -101,19 +122,25 @@ func (p *jobProgress) set(ctx context.Context, fraction float64, stage string) {
 	}
 	p.percent, p.stage = percent, stage
 	// a canceled job can't write anymore, which is no cause for a warning
-	if err := p.repo.SetJobProgress(ctx, p.jobID, percent, stage); err != nil && ctx.Err() == nil {
+	if err := p.repo.SetJobProgress(ctx, SetJobProgressParams{ID: p.jobID, Percent: percent, Stage: stage}); err != nil && ctx.Err() == nil {
 		p.logger.Warn("Couldn't save job progress", "job", p.jobID, "error", err)
 	}
 }
 
+type spanParams struct {
+	From         float64
+	To           float64
+	DefaultStage string
+}
+
 // span returns a progressFunc for work that covers the part of the job from `from` to `to` (both 0 to 1).
 // While the work gives no stage of its own, the job shows defaultStage.
-func (p *jobProgress) span(ctx context.Context, from, to float64, defaultStage string) progressFunc {
+func (p *jobProgress) span(ctx context.Context, span spanParams) progressFunc {
 	return func(fraction float64, stage string) {
 		if stage == "" {
-			stage = defaultStage
+			stage = span.DefaultStage
 		}
-		p.set(ctx, from+(to-from)*min(max(fraction, 0), 1), stage)
+		p.set(ctx, span.From+(span.To-span.From)*min(max(fraction, 0), 1), stage)
 	}
 }
 
@@ -247,7 +274,7 @@ func (j *JobRunner) run(ctx context.Context, job *Job) {
 	default:
 		log.Info("Done")
 	}
-	if err := j.repo.FinishJob(ctx, job.ID, status, message); err != nil {
+	if err := j.repo.FinishJob(ctx, FinishJobParams{ID: job.ID, Status: status, ErrorMessage: message}); err != nil {
 		j.logger.Error("Couldn't finish job", "job", job.ID, "error", err)
 	}
 }
@@ -284,8 +311,8 @@ func (j *JobRunner) transcribe(ctx context.Context, job *Job) error {
 	progress := &jobProgress{repo: j.repo, logger: j.logger, jobID: job.ID}
 	progress.set(ctx, 0, "Downloading audio")
 	log.Info("Downloading the audio")
-	audio, err := j.tools.DownloadAudio(ctx, "https://www.youtube.com/watch?v="+videoID, directory, cookiesFile,
-		progress.span(ctx, 0, downloadShare, "Downloading audio"))
+	audio, err := j.tools.DownloadAudio(ctx, DownloadAudioParams{VideoURL: "https://www.youtube.com/watch?v=" + videoID, Directory: directory, CookiesFile: cookiesFile,
+		Progress: progress.span(ctx, spanParams{From: 0, To: downloadShare, DefaultStage: "Downloading audio"})})
 	if err != nil {
 		return err
 	}
@@ -297,8 +324,8 @@ func (j *JobRunner) transcribe(ctx context.Context, job *Job) error {
 	}
 	log.Info("Transcribing with " + model)
 	progress.set(ctx, downloadShare, "Transcribing")
-	transcript, err := j.tools.Transcribe(ctx, model, audio, job.SourceLanguage,
-		progress.span(ctx, downloadShare, 1, "Transcribing"))
+	transcript, err := j.tools.Transcribe(ctx, TranscribeParams{Model: model, Path: audio, Language: job.SourceLanguage,
+		Progress: progress.span(ctx, spanParams{From: downloadShare, To: 1, DefaultStage: "Transcribing"})})
 	if err != nil {
 		return fmt.Errorf("transcription failed: %w", err)
 	}
@@ -312,7 +339,7 @@ func (j *JobRunner) transcribe(ctx context.Context, job *Job) error {
 	if !languageCodePattern.MatchString(source) {
 		return fmt.Errorf("couldn't tell the spoken language (the model said %q); set the source language and try again", source)
 	}
-	if err := j.repo.SaveSubtitle(ctx, video.ID, source, "srt", transcript.SRT); err != nil {
+	if err := j.repo.SaveSubtitle(ctx, SaveSubtitleParams{VideoID: video.ID, Language: source, Type: "srt", Content: transcript.SRT}); err != nil {
 		return err
 	}
 	log.Info(fmt.Sprintf("Saved the %s subtitle (%d cues)", source, transcript.Cues))
@@ -337,10 +364,10 @@ func (j *JobRunner) translateExisting(ctx context.Context, job *Job) error {
 	targets := uniqueLanguages(job.Languages, source.Language)
 	var failed []string
 	for position, target := range targets {
-		part := progress.span(ctx, float64(position)/float64(len(targets)), float64(position+1)/float64(len(targets)),
-			fmt.Sprintf("Translating to %s", languageName(target)))
+		part := progress.span(ctx, spanParams{From: float64(position) / float64(len(targets)), To: float64(position+1) / float64(len(targets)),
+			DefaultStage: fmt.Sprintf("Translating to %s", languageName(target))})
 		part(0, "")
-		if err := j.translate(ctx, job.VideoID, source.Content, target, part); err != nil {
+		if err := j.translate(ctx, translateParams{VideoID: job.VideoID, SRT: source.Content, Target: target, Progress: part}); err != nil {
 			log.Error(fmt.Sprintf("Translating to %s failed: %v", target, err))
 			failed = append(failed, target)
 		}
@@ -352,23 +379,30 @@ func (j *JobRunner) translateExisting(ctx context.Context, job *Job) error {
 	return nil
 }
 
-func (j *JobRunner) translate(ctx context.Context, videoID int, srt, target string, progress progressFunc) error {
+type translateParams struct {
+	VideoID  int
+	SRT      string
+	Target   string
+	Progress progressFunc
+}
+
+func (j *JobRunner) translate(ctx context.Context, p translateParams) error {
 	log := logger.FromCtx(ctx)
-	video, err := j.repo.GetVideoByID(ctx, videoID)
+	video, err := j.repo.GetVideoByID(ctx, p.VideoID)
 	if err != nil {
 		return err
 	}
-	cues, err := subtitle.ParseSRT(srt)
+	cues, err := subtitle.ParseSRT(p.SRT)
 	if err != nil {
 		return err
 	}
-	log.Info(fmt.Sprintf("Translating %d cues to %s", len(cues), languageName(target)))
+	log.Info(fmt.Sprintf("Translating %d cues to %s", len(cues), languageName(p.Target)))
 	model, err := j.repo.translateModel(ctx)
 	if err != nil {
 		return err
 	}
 	log.Info("Translating with " + model)
-	titleResult, err := j.tools.TranslateTitle(ctx, subtitle.TranslateTitleParams{Model: model, Title: video.Title, Language: languageName(target)})
+	titleResult, err := j.tools.TranslateTitle(ctx, subtitle.TranslateTitleParams{Model: model, Title: video.Title, Language: languageName(p.Target)})
 	logCost(log, "Title translation", titleResult.CostUSD)
 	if err != nil {
 		return fmt.Errorf("translate title: %w", err)
@@ -376,7 +410,7 @@ func (j *JobRunner) translate(ctx context.Context, videoID int, srt, target stri
 	if strings.TrimSpace(titleResult.Title) == "" {
 		return errors.New("translation did not include the video title")
 	}
-	translated, err := j.tools.Translate(ctx, model, cues, languageName(target), progress)
+	translated, err := j.tools.Translate(ctx, TranslateParams{Model: model, Cues: cues, Language: languageName(p.Target), Progress: p.Progress})
 	logCost(log, "Translation", translated.CostUSD) // a failed translation was charged, too
 	if err != nil {
 		return err
@@ -384,10 +418,10 @@ func (j *JobRunner) translate(ctx context.Context, videoID int, srt, target stri
 	if len(translated.Cues) != len(cues) {
 		return errors.New("translation did not include all subtitle cues")
 	}
-	if err := j.repo.SaveTranslatedSubtitle(ctx, SaveTranslatedSubtitleParams{VideoID: videoID, Language: target, Content: subtitle.RenderSRT(translated.Cues), Title: titleResult.Title}); err != nil {
+	if err := j.repo.SaveTranslatedSubtitle(ctx, SaveTranslatedSubtitleParams{VideoID: p.VideoID, Language: p.Target, Content: subtitle.RenderSRT(translated.Cues), Title: titleResult.Title}); err != nil {
 		return err
 	}
-	log.Info("Saved the " + target + " subtitle")
+	log.Info("Saved the " + p.Target + " subtitle")
 	return nil
 }
 

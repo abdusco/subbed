@@ -123,7 +123,7 @@ func handleOEmbed(client *youtube.OEmbedClient) echo.HandlerFunc {
 // ytDlpTool is the part of yt-dlp the admin routes use.
 type ytDlpTool interface {
 	Version(ctx context.Context) (string, error)
-	Update(ctx context.Context) (version, output string, err error)
+	Update(ctx context.Context) (youtube.UpdateResult, error)
 }
 
 type ytDlpStatus struct {
@@ -140,12 +140,12 @@ func ytDlpInfo(ytdlp ytDlpTool) echo.HandlerFunc {
 
 func ytDlpUpdate(ytdlp ytDlpTool) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		version, output, err := ytdlp.Update(c.Request().Context())
+		result, err := ytdlp.Update(c.Request().Context())
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadGateway, "Couldn't update yt-dlp").SetInternal(err)
 		}
-		logger.FromCtx(c.Request().Context()).Info("Updated yt-dlp", "version", version)
-		return c.JSON(http.StatusOK, map[string]any{"installed": true, "version": version, "output": output})
+		logger.FromCtx(c.Request().Context()).Info("Updated yt-dlp", "version", result.Version)
+		return c.JSON(http.StatusOK, map[string]any{"installed": true, "version": result.Version, "output": result.Output})
 	}
 }
 
@@ -303,7 +303,7 @@ func uploadSubtitle(repo *Repository) echo.HandlerFunc {
 		}
 
 		// subtitles are always stored as SRT; a new upload replaces the video's subtitle in that language
-		err = repo.SaveSubtitle(c.Request().Context(), videoID, language, "srt", content)
+		err = repo.SaveSubtitle(c.Request().Context(), SaveSubtitleParams{VideoID: videoID, Language: language, Type: "srt", Content: content})
 		if err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 			return echo.NewHTTPError(http.StatusNotFound, "Video not found")
 		}

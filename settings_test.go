@@ -15,7 +15,7 @@ func TestTranslationModelSettings(t *testing.T) {
 	app := newTestApp(t)
 	ctx := context.Background()
 
-	assert.Equal(t, 401, app.putJSON("/api/admin/settings", map[string]string{"translate_model": "provider/custom"}, false).Code)
+	assert.Equal(t, 401, app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"translate_model": "provider/custom"}}).Code)
 	for _, tc := range []struct {
 		name     string
 		body     map[string]string
@@ -32,7 +32,7 @@ func TestTranslationModelSettings(t *testing.T) {
 		{"reset", map[string]string{"translate_model": " "}, 200, "", "google/gemini-3.5-flash-lite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := app.putJSON("/api/admin/settings", tc.body, true)
+			rec := app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: tc.body, Authed: true})
 			require.Equal(t, tc.status, rec.Code, rec.Body.String())
 			rec = app.do(http.MethodGet, "/api/admin/settings", nil, nil, true)
 			require.Equal(t, 200, rec.Code)
@@ -46,9 +46,9 @@ func TestTranslationModelSettings(t *testing.T) {
 		})
 	}
 	// Validate both fields before changing either setting.
-	rec := app.putJSON("/api/admin/settings", map[string]string{
+	rec := app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{
 		"transcribe_model": "provider/changed", "translate_model": "invalid model",
-	}, true)
+	}, Authed: true})
 	require.Equal(t, 400, rec.Code)
 	model, err := app.repo.transcribeModel(ctx)
 	require.NoError(t, err)
@@ -73,7 +73,7 @@ func TestTranslationJobUsesConfiguredModel(t *testing.T) {
 			require.Equal(t, 202, rec.Code, rec.Body.String())
 			job := decodeJob(t, rec)
 			// A choice saved after queuing still applies when the job runs.
-			rec = app.putJSON("/api/admin/settings", map[string]string{"translate_model": tc.saved}, true)
+			rec = app.putJSON(putJSONParams{Path: "/api/admin/settings", Payload: map[string]string{"translate_model": tc.saved}, Authed: true})
 			require.Equal(t, 200, rec.Code, rec.Body.String())
 			runQueued(t, runner)
 			finished, err := app.repo.GetJob(context.Background(), job.ID)

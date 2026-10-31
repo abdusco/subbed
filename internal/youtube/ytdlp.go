@@ -74,12 +74,17 @@ func runsOnMusl() bool {
 	return len(matches) > 0
 }
 
+type binaryResult struct {
+	Path     string
+	FromPath bool
+}
+
 // binary returns the yt-dlp to run, and whether it is the one from PATH.
-func (y *YtDlp) binary() (path string, fromPath bool) {
+func (y *YtDlp) binary() binaryResult {
 	if found, err := y.lookPath("yt-dlp"); err == nil {
-		return found, true
+		return binaryResult{Path: found, FromPath: true}
 	}
-	return y.path, false
+	return binaryResult{Path: y.path}
 }
 
 // Ensure downloads the latest nightly build if there is no yt-dlp in PATH and no copy of our own yet.
@@ -90,7 +95,7 @@ func (y *YtDlp) Ensure(ctx context.Context) error {
 }
 
 func (y *YtDlp) ensure(ctx context.Context) error {
-	if _, fromPath := y.binary(); fromPath {
+	if y.binary().FromPath {
 		return nil
 	}
 	if _, err := os.Stat(y.path); err == nil {
@@ -144,34 +149,38 @@ func (y *YtDlp) Version(ctx context.Context) (string, error) {
 }
 
 func (y *YtDlp) version(ctx context.Context) (string, error) {
-	path, _ := y.binary()
-	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	output, err := exec.CommandContext(ctx, y.binary().Path, "--version").Output()
 	if err != nil {
 		return "", fmt.Errorf("yt-dlp --version failed: %w", err)
 	}
 	return strings.TrimSpace(string(output)), nil
 }
 
+type UpdateResult struct {
+	Version string
+	Output  string
+}
+
 // Update installs our own yt-dlp if it is missing, then switches it to the latest nightly build. It returns the
 // new version and what yt-dlp printed. A yt-dlp from PATH is not touched.
-func (y *YtDlp) Update(ctx context.Context) (version, output string, err error) {
+func (y *YtDlp) Update(ctx context.Context) (UpdateResult, error) {
 	y.mutex.Lock()
 	defer y.mutex.Unlock()
-	if _, fromPath := y.binary(); fromPath {
-		version, err = y.version(ctx)
-		return version, "Using the yt-dlp from PATH; it is not updated here", err
+	if y.binary().FromPath {
+		version, err := y.version(ctx)
+		return UpdateResult{Version: version, Output: "Using the yt-dlp from PATH; it is not updated here"}, err
 	}
 	if err := y.ensure(ctx); err != nil {
-		return "", "", err
+		return UpdateResult{}, err
 	}
 	var combined bytes.Buffer
 	command := exec.CommandContext(ctx, y.path, "--update-to", "nightly")
 	command.Stdout, command.Stderr = &combined, &combined
 	if err := command.Run(); err != nil {
-		return "", combined.String(), fmt.Errorf("yt-dlp update failed: %w: %s", err, strings.TrimSpace(combined.String()))
+		return UpdateResult{Output: combined.String()}, fmt.Errorf("yt-dlp update failed: %w: %s", err, strings.TrimSpace(combined.String()))
 	}
-	version, err = y.version(ctx)
-	return version, strings.TrimSpace(combined.String()), err
+	version, err := y.version(ctx)
+	return UpdateResult{Version: version, Output: strings.TrimSpace(combined.String())}, err
 }
 
 // progressPrefix starts the progress lines that yt-dlp is asked to print, so they can't be mistaken for the file path.
@@ -196,10 +205,17 @@ func parseProgress(line string) (fraction float64, ok bool) {
 	return 0, false
 }
 
+type DownloadAudioParams struct {
+	VideoURL    string
+	Directory   string
+	CookiesFile string
+	Progress    func(float64)
+}
+
 // DownloadAudio downloads the best audio of a video into directory and returns the file's path. cookiesFile may be
 // empty. progress is called with the fraction downloaded (it may be nil), and what yt-dlp prints besides that goes
 // to the context's logger line by line, at debug level.
-func (y *YtDlp) DownloadAudio(ctx context.Context, videoURL, directory, cookiesFile string, progress func(fraction float64)) (string, error) {
+func (y *YtDlp) DownloadAudio(ctx context.Context, p DownloadAudioParams) (string, error) {
 	y.mutex.RLock()
 	defer y.mutex.RUnlock()
 
@@ -211,7 +227,7 @@ func (y *YtDlp) DownloadAudio(ctx context.Context, videoURL, directory, cookiesF
 		// only gives the file an audio extension (.opus, .m4a); a video that has no audio-only stream is reduced
 		// to its audio.
 		"--format", "bestaudio/best", "--extract-audio",
-		"--output", filepath.Join(directory, "%(id)s.%(ext)s"),
+		"--output", filepath.Join(p.Directory, "%(id)s.%(ext)s"),
 		"--no-simulate", "--print", "after_move:filepath",
 	}
 	// YouTube needs a JavaScript runtime (yt-dlp only looks for deno by default) and a script that solves its
@@ -221,17 +237,17 @@ func (y *YtDlp) DownloadAudio(ctx context.Context, videoURL, directory, cookiesF
 		arguments = append(arguments, "--js-runtimes", "node")
 	}
 	arguments = append(arguments, "--remote-components", "ejs:github")
-	if cookiesFile != "" {
-		arguments = append(arguments, "--cookies", cookiesFile)
+	if p.CookiesFile != "" {
+		arguments = append(arguments, "--cookies", p.CookiesFile)
 	}
-	arguments = append(arguments, "--", videoURL)
+	arguments = append(arguments, "--", p.VideoURL)
 
 	// stdout holds the progress lines, and the file's path as the last other line
 	var path string
 	stdout := &lineWriter{emit: func(line string) {
 		if strings.HasPrefix(line, progressPrefix) {
-			if fraction, ok := parseProgress(line); ok && progress != nil {
-				progress(fraction)
+			if fraction, ok := parseProgress(line); ok && p.Progress != nil {
+				p.Progress(fraction)
 			}
 			return
 		}
@@ -240,8 +256,7 @@ func (y *YtDlp) DownloadAudio(ctx context.Context, videoURL, directory, cookiesF
 	stderr := &lineWriter{emit: func(line string) {
 		logger.FromCtx(ctx).Debug("yt-dlp: " + line)
 	}}
-	executable, _ := y.binary()
-	command := exec.CommandContext(ctx, executable, arguments...)
+	command := exec.CommandContext(ctx, y.binary().Path, arguments...)
 	command.Stdout, command.Stderr = stdout, stderr
 	stopWithChildren(command)
 	err := command.Run()

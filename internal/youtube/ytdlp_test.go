@@ -128,10 +128,10 @@ func TestYtDlpVersionAndUpdate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2026.10.10", version)
 
-	version, output, err := ytdlp.Update(context.Background())
+	result, err := ytdlp.Update(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, "2026.10.10", version)
-	assert.Contains(t, output, "Updated yt-dlp")
+	assert.Equal(t, "2026.10.10", result.Version)
+	assert.Contains(t, result.Output, "Updated yt-dlp")
 	assert.Contains(t, readLog(t, log), "--update-to nightly")
 
 	missing := newTestYtDlp(filepath.Join(t.TempDir(), "nope"))
@@ -147,7 +147,7 @@ func TestYtDlpDownloadAudio(t *testing.T) {
 	ctx := logger.ToCtx(context.Background(), slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	var fractions []float64
 	progress := func(fraction float64) { fractions = append(fractions, fraction) }
-	path, err := ytdlp.DownloadAudio(ctx, "https://www.youtube.com/watch?v=jNQXAC9IVRw", t.TempDir(), "/tmp/cookies.txt", progress)
+	path, err := ytdlp.DownloadAudio(ctx, DownloadAudioParams{VideoURL: "https://www.youtube.com/watch?v=jNQXAC9IVRw", Directory: t.TempDir(), CookiesFile: "/tmp/cookies.txt", Progress: progress})
 	require.NoError(t, err)
 	assert.Equal(t, "/data/jNQXAC9IVRw.webm", path, "the path is the last line that isn't progress")
 	assert.Equal(t, []float64{0.25, 1}, fractions)
@@ -160,7 +160,7 @@ func TestYtDlpDownloadAudio(t *testing.T) {
 		assert.Contains(t, logs.String(), want)
 	}
 
-	_, err = ytdlp.DownloadAudio(context.Background(), "https://youtu.be/x", t.TempDir(), "", nil)
+	_, err = ytdlp.DownloadAudio(context.Background(), DownloadAudioParams{VideoURL: "https://youtu.be/x", Directory: t.TempDir()})
 	require.NoError(t, err)
 	calls := strings.Split(strings.TrimSpace(readLog(t, log)), "\n")
 	assert.NotContains(t, calls[len(calls)-1], "--cookies", "cookies are only passed with a file")
@@ -195,7 +195,7 @@ echo /tmp/never.opus
 	progress := func(float64) { once.Do(func() { close(started) }) }
 	result := make(chan error, 1)
 	go func() {
-		_, err := ytdlp.DownloadAudio(ctx, "https://youtu.be/x", t.TempDir(), "", progress)
+		_, err := ytdlp.DownloadAudio(ctx, DownloadAudioParams{VideoURL: "https://youtu.be/x", Directory: t.TempDir(), Progress: progress})
 		result <- err
 	}()
 
@@ -247,7 +247,7 @@ func TestParseProgress(t *testing.T) {
 func TestYtDlpDownloadAudioReportsTheError(t *testing.T) {
 	ytdlp, _ := newFakeYtDlp(t)
 	t.Setenv("FAKE_FAIL", "1")
-	_, err := ytdlp.DownloadAudio(context.Background(), "https://youtu.be/x", t.TempDir(), "", nil)
+	_, err := ytdlp.DownloadAudio(context.Background(), DownloadAudioParams{VideoURL: "https://youtu.be/x", Directory: t.TempDir()})
 	assert.ErrorContains(t, err, "Sign in to confirm")
 }
 
@@ -282,16 +282,16 @@ func TestYtDlpPrefersTheOneInPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2026.10.10", version)
 
-	_, err = ytdlp.DownloadAudio(context.Background(), "https://youtu.be/x", t.TempDir(), "", nil)
+	_, err = ytdlp.DownloadAudio(context.Background(), DownloadAudioParams{VideoURL: "https://youtu.be/x", Directory: t.TempDir()})
 	require.NoError(t, err)
 	assert.Contains(t, readLog(t, log), "--js-runtimes node")
 }
 
 func TestYtDlpDoesNotUpdateTheOneInPath(t *testing.T) {
 	ytdlp, log := newPathYtDlp(t)
-	version, output, err := ytdlp.Update(context.Background())
+	result, err := ytdlp.Update(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, "2026.10.10", version)
-	assert.Contains(t, output, "from PATH")
+	assert.Equal(t, "2026.10.10", result.Version)
+	assert.Contains(t, result.Output, "from PATH")
 	assert.NotContains(t, readLog(t, log), "--update-to")
 }

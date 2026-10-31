@@ -65,7 +65,7 @@ func TestSaveSubtitleReplacesSameLanguage(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, save := range []struct{ language, content string }{{"en", "first"}, {"tr", "merhaba"}, {"en", "second"}} {
-		require.NoError(t, repo.SaveSubtitle(ctx, int(videoID), save.language, "srt", save.content))
+		require.NoError(t, repo.SaveSubtitle(ctx, SaveSubtitleParams{VideoID: int(videoID), Language: save.language, Type: "srt", Content: save.content}))
 	}
 
 	subtitles, err := repo.GetSubtitlesByVideoID(ctx, int(videoID))
@@ -73,9 +73,15 @@ func TestSaveSubtitleReplacesSameLanguage(t *testing.T) {
 	got := map[string]string{}
 	for _, subtitle := range subtitles {
 		got[subtitle.Language] = subtitle.Content
+		assert.Nil(t, subtitle.Title)
 	}
 	assert.Equal(t, map[string]string{"en": "second", "tr": "merhaba"}, got)
 	assert.Len(t, subtitles, 2)
+	require.NoError(t, repo.SaveTranslatedSubtitle(ctx, SaveTranslatedSubtitleParams{VideoID: int(videoID), Language: "tr", Content: "translated", Title: "Başlık"}))
+	translated, err := repo.GetSubtitle(ctx, int(videoID), "tr")
+	require.NoError(t, err)
+	require.NotNil(t, translated.Title)
+	assert.Equal(t, "Başlık", *translated.Title)
 }
 
 func TestOpeningTheDatabaseAgainKeepsItsData(t *testing.T) {

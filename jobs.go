@@ -91,8 +91,16 @@ func (r *Repository) jobQuery() *goqu.SelectDataset {
 		)
 }
 
+type CreateJobParams struct {
+	Kind           string
+	VideoID        int
+	Languages      []string
+	SourceLanguage string
+}
+
 // CreateJob queues a job.
-func (r *Repository) CreateJob(ctx context.Context, kind string, videoID int, languages []string, sourceLanguage string) (int64, error) {
+func (r *Repository) CreateJob(ctx context.Context, p CreateJobParams) (int64, error) {
+	languages := p.Languages
 	if languages == nil {
 		languages = []string{}
 	}
@@ -103,7 +111,7 @@ func (r *Repository) CreateJob(ctx context.Context, kind string, videoID int, la
 	now := time.Now().Unix()
 	result, err := r.db.Insert("jobs").
 		Rows(goqu.Record{
-			"video_id": videoID, "kind": kind, "status": jobQueued, "languages": string(encoded), "source_language": sourceLanguage,
+			"video_id": p.VideoID, "kind": p.Kind, "status": jobQueued, "languages": string(encoded), "source_language": p.SourceLanguage,
 			"error": "", "created_at": now, "updated_at": now,
 		}).
 		Executor().
@@ -171,21 +179,27 @@ func (r *Repository) ClaimNextJob(ctx context.Context) (*Job, error) {
 	if !found {
 		return nil, nil
 	}
-	if err := r.setJobStatus(ctx, job.ID, jobRunning, ""); err != nil {
+	if err := r.setJobStatus(ctx, setJobStatusParams{ID: job.ID, Status: jobRunning}); err != nil {
 		return nil, err
 	}
 	job.Status = jobRunning
 	return &job, job.decode()
 }
 
+type FinishJobParams struct {
+	ID           int64
+	Status       string
+	ErrorMessage string
+}
+
 // FinishJob records how a job ended: done, or failed with an error message. A finished job is not doing anything;
 // a failed one keeps how far it got.
-func (r *Repository) FinishJob(ctx context.Context, id int64, status, errorMessage string) error {
-	record := goqu.Record{"status": status, "error": errorMessage, "stage": "", "updated_at": time.Now().Unix()}
-	if status == jobDone {
+func (r *Repository) FinishJob(ctx context.Context, p FinishJobParams) error {
+	record := goqu.Record{"status": p.Status, "error": p.ErrorMessage, "stage": "", "updated_at": time.Now().Unix()}
+	if p.Status == jobDone {
 		record["progress"] = 100
 	}
-	_, err := r.db.Update("jobs").Set(record).Where(goqu.C("id").Eq(id)).Executor().ExecContext(ctx)
+	_, err := r.db.Update("jobs").Set(record).Where(goqu.C("id").Eq(p.ID)).Executor().ExecContext(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to finish job: %w", err)
 	}
@@ -230,11 +244,17 @@ func (r *Repository) ActiveJobIDs(ctx context.Context, videoID int) ([]int64, er
 	return ids, nil
 }
 
+type SetJobProgressParams struct {
+	ID      int64
+	Percent int
+	Stage   string
+}
+
 // SetJobProgress records how far a job is, in percent, and what it is doing.
-func (r *Repository) SetJobProgress(ctx context.Context, id int64, percent int, stage string) error {
+func (r *Repository) SetJobProgress(ctx context.Context, p SetJobProgressParams) error {
 	_, err := r.db.Update("jobs").
-		Set(goqu.Record{"progress": percent, "stage": stage, "updated_at": time.Now().Unix()}).
-		Where(goqu.C("id").Eq(id)).
+		Set(goqu.Record{"progress": p.Percent, "stage": p.Stage, "updated_at": time.Now().Unix()}).
+		Where(goqu.C("id").Eq(p.ID)).
 		Executor().
 		ExecContext(ctx)
 	if err != nil {
@@ -243,10 +263,16 @@ func (r *Repository) SetJobProgress(ctx context.Context, id int64, percent int, 
 	return nil
 }
 
-func (r *Repository) setJobStatus(ctx context.Context, id int64, status, errorMessage string) error {
+type setJobStatusParams struct {
+	ID           int64
+	Status       string
+	ErrorMessage string
+}
+
+func (r *Repository) setJobStatus(ctx context.Context, p setJobStatusParams) error {
 	_, err := r.db.Update("jobs").
-		Set(goqu.Record{"status": status, "error": errorMessage, "updated_at": time.Now().Unix()}).
-		Where(goqu.C("id").Eq(id)).
+		Set(goqu.Record{"status": p.Status, "error": p.ErrorMessage, "updated_at": time.Now().Unix()}).
+		Where(goqu.C("id").Eq(p.ID)).
 		Executor().
 		ExecContext(ctx)
 	if err != nil {
@@ -268,10 +294,16 @@ func (r *Repository) RecoverInterruptedJobs(ctx context.Context) error {
 	return nil
 }
 
+type AddJobLogParams struct {
+	JobID   int64
+	Level   string
+	Message string
+}
+
 // AddJobLog appends a line to a job's log.
-func (r *Repository) AddJobLog(ctx context.Context, jobID int64, level, message string) error {
+func (r *Repository) AddJobLog(ctx context.Context, p AddJobLogParams) error {
 	_, err := r.db.Insert("job_logs").
-		Rows(goqu.Record{"job_id": jobID, "at": time.Now().UnixMilli(), "level": level, "message": message}).
+		Rows(goqu.Record{"job_id": p.JobID, "at": time.Now().UnixMilli(), "level": p.Level, "message": p.Message}).
 		Executor().
 		ExecContext(ctx)
 	if err != nil {
@@ -280,14 +312,20 @@ func (r *Repository) AddJobLog(ctx context.Context, jobID int64, level, message 
 	return nil
 }
 
+type ListJobLogsParams struct {
+	JobID int64
+	After int64
+	Limit uint
+}
+
 // ListJobLogs returns up to limit log lines of a job that come after the line with id `after` (0 for all).
-func (r *Repository) ListJobLogs(ctx context.Context, jobID, after int64, limit uint) ([]JobLog, error) {
+func (r *Repository) ListJobLogs(ctx context.Context, p ListJobLogsParams) ([]JobLog, error) {
 	var logs []JobLog
 	err := r.db.From("job_logs").
 		Select("id", "at", "level", "message").
-		Where(goqu.C("job_id").Eq(jobID), goqu.C("id").Gt(after)).
+		Where(goqu.C("job_id").Eq(p.JobID), goqu.C("id").Gt(p.After)).
 		Order(goqu.C("id").Asc()).
-		Limit(limit).
+		Limit(p.Limit).
 		ScanStructsContext(ctx, &logs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query job logs: %w", err)

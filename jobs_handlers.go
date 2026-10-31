@@ -96,7 +96,7 @@ func queueJob(c echo.Context, repo *Repository, runner *JobRunner, kind, source 
 		return echo.NewHTTPError(http.StatusConflict, "A job for this video is already queued or running")
 	}
 
-	id, err := repo.CreateJob(ctx, kind, videoID, targets, source)
+	id, err := repo.CreateJob(ctx, CreateJobParams{Kind: kind, VideoID: videoID, Languages: targets, SourceLanguage: source})
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func getJobLogs(repo *Repository) echo.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		logs, err := repo.ListJobLogs(ctx, id, after, jobLogsPageSize)
+		logs, err := repo.ListJobLogs(ctx, ListJobLogsParams{JobID: id, After: after, Limit: jobLogsPageSize})
 		if err != nil {
 			return err
 		}

@@ -83,7 +83,7 @@ func (a *testApp) do(method, target string, body io.Reader, headers map[string]s
 		req.Header.Set(key, value)
 	}
 	if authed {
-		token, _ := newSessions(testCreds, testKey).issue()
+		token := newSessions(testCreds, testKey).issue().Token
 		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
 	}
 	rec := httptest.NewRecorder()
@@ -96,14 +96,22 @@ func (a *testApp) addVideo(rawURL, title string) *httptest.ResponseRecorder {
 	return a.do(http.MethodPost, "/api/admin/videos", bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"}, true)
 }
 
-func (a *testApp) upload(videoID, language, fileType, filename, content string) *httptest.ResponseRecorder {
+type uploadParams struct {
+	VideoID  string
+	Language string
+	FileType string
+	Filename string
+	Content  string
+}
+
+func (a *testApp) upload(p uploadParams) *httptest.ResponseRecorder {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
-	form.WriteField("video_id", videoID)
-	form.WriteField("language", language)
-	form.WriteField("type", fileType)
-	part, _ := form.CreateFormFile("file", filename)
-	part.Write([]byte(content))
+	form.WriteField("video_id", p.VideoID)
+	form.WriteField("language", p.Language)
+	form.WriteField("type", p.FileType)
+	part, _ := form.CreateFormFile("file", p.Filename)
+	part.Write([]byte(p.Content))
 	form.Close()
 	return a.do(http.MethodPost, "/api/admin/subtitles", &body, map[string]string{"Content-Type": form.FormDataContentType()}, true)
 }
@@ -220,11 +228,11 @@ func TestLoginAndLogout(t *testing.T) {
 
 func TestSessionTokens(t *testing.T) {
 	sessions := newSessions(testCreds, testKey)
-	token, _ := sessions.issue()
+	token := sessions.issue().Token
 	assert.True(t, sessions.valid(token), "a fresh token is valid")
 
 	expiry, signature, _ := strings.Cut(token, ".")
-	other, _ := newSessions(testCreds, []byte("another-key")).issue()
+	other := newSessions(testCreds, []byte("another-key")).issue().Token
 	for name, bad := range map[string]string{
 		"empty":        "",
 		"no signature": expiry,
@@ -287,18 +295,18 @@ func TestVideoAndSubtitleFlow(t *testing.T) {
 
 	id := strconv.Itoa(added.ID)
 	vtt := "WEBVTT\n\n00:01.000 --> 00:02.500\nHello\n\n00:03.000 --> 00:04.000\nWorld\n"
-	require.Equal(t, 200, app.upload(id, "TR", "vtt", "a.vtt", vtt).Code, "upload vtt")
-	require.Equal(t, 200, app.upload(id, "en", "srt", "a.srt", "\xef\xbb\xbf1\n00:00:01,000 --> 00:00:02,000\nHi\n").Code, "upload srt")
+	require.Equal(t, 200, app.upload(uploadParams{VideoID: id, Language: "TR", FileType: "vtt", Filename: "a.vtt", Content: vtt}).Code, "upload vtt")
+	require.Equal(t, 200, app.upload(uploadParams{VideoID: id, Language: "en", FileType: "srt", Filename: "a.srt", Content: "\xef\xbb\xbf1\n00:00:01,000 --> 00:00:02,000\nHi\n"}).Code, "upload srt")
 	// uploading a language again replaces it instead of adding a second subtitle (the list check below expects two)
-	require.Equal(t, 200, app.upload(id, "en", "srt", "a.srt", "\xef\xbb\xbf1\n00:00:01,000 --> 00:00:02,000\nHi\n").Code, "re-upload srt")
+	require.Equal(t, 200, app.upload(uploadParams{VideoID: id, Language: "en", FileType: "srt", Filename: "a.srt", Content: "\xef\xbb\xbf1\n00:00:01,000 --> 00:00:02,000\nHi\n"}).Code, "re-upload srt")
 	for name, tc := range map[string]struct {
 		rec  *httptest.ResponseRecorder
 		want int
 	}{
-		"bad language":  {app.upload(id, "", "srt", "a.srt", "x"), 400},
-		"bad type":      {app.upload(id, "en", "txt", "a.txt", "x"), 400},
-		"bad video id":  {app.upload("abc", "en", "srt", "a.srt", "x"), 400},
-		"unknown video": {app.upload("999", "en", "srt", "a.srt", "x"), 404},
+		"bad language":  {app.upload(uploadParams{VideoID: id, FileType: "srt", Filename: "a.srt", Content: "x"}), 400},
+		"bad type":      {app.upload(uploadParams{VideoID: id, Language: "en", FileType: "txt", Filename: "a.txt", Content: "x"}), 400},
+		"bad video id":  {app.upload(uploadParams{VideoID: "abc", Language: "en", FileType: "srt", Filename: "a.srt", Content: "x"}), 400},
+		"unknown video": {app.upload(uploadParams{VideoID: "999", Language: "en", FileType: "srt", Filename: "a.srt", Content: "x"}), 404},
 	} {
 		assert.Equal(t, tc.want, tc.rec.Code, "%s: %s", name, tc.rec.Body.String())
 	}

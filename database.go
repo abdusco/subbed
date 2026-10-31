@@ -307,14 +307,21 @@ func (r *Repository) UpdateVideoTitle(ctx context.Context, id int, title string)
 	return affected > 0, nil
 }
 
-// SaveSubtitle stores a subtitle, replacing the video's existing one in the same language
-func (r *Repository) SaveSubtitle(ctx context.Context, videoID int, language, subType, content string) error {
+type SaveSubtitleParams struct {
+	VideoID  int
+	Language string
+	Type     string
+	Content  string
+}
+
+// SaveSubtitle stores a subtitle, replacing the video's existing one in the same language.
+func (r *Repository) SaveSubtitle(ctx context.Context, p SaveSubtitleParams) error {
 	_, err := r.db.Insert("subtitles").
 		Rows(goqu.Record{
-			"video_id": videoID,
-			"language": language,
-			"type":     subType,
-			"content":  content,
+			"video_id": p.VideoID,
+			"language": p.Language,
+			"type":     p.Type,
+			"content":  p.Content,
 		}).
 		OnConflict(goqu.DoUpdate("video_id, language", goqu.Record{
 			"type":    goqu.L("excluded.type"),
