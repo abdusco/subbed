@@ -190,6 +190,8 @@ func (c *Client) send(ctx context.Context, path string, body []byte) (Response, 
 	}
 	request.Header.Set("Authorization", "Bearer "+c.apiKey)
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-OpenRouter-Title", "subbed")
+	request.Header.Set("HTTP-Referer", "https://github.com/abdusco/subbed")
 	reply, err := c.http.Do(request)
 	if err != nil {
 		return Response{}, err
