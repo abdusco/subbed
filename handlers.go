@@ -55,7 +55,10 @@ func youtubeVideoIDFromURL(urlStr string) (string, bool) {
 	case "youtu.be":
 		videoID = strings.TrimPrefix(parsedURL.Path, "/")
 	}
-	return videoID, videoID != ""
+	if !youtube.ValidVideoID(videoID) {
+		return "", false
+	}
+	return videoID, true
 }
 
 func handleVideoRequest(repo *Repository) echo.HandlerFunc {
@@ -96,7 +99,7 @@ func handleVideoRequest(repo *Repository) echo.HandlerFunc {
 func handleOEmbed(client *youtube.OEmbedClient) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		videoID, ok := youtubeVideoIDFromURL(c.QueryParam("url"))
-		if !ok || !youtube.ValidVideoID(videoID) {
+		if !ok {
 			return echo.NewHTTPError(http.StatusBadRequest, "Invalid YouTube URL")
 		}
 

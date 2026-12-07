@@ -3,8 +3,16 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>subbed</title>
+        <title>{{if .Title}}{{.Title}} | {{end}}subbed</title>
         <meta name="description" content="Watch YouTube videos with your own subtitles." />
+        {{if .Title}}
+        <meta property="og:title" content="{{.Title}}" />
+        <meta property="og:type" content="website" />
+        <meta property="og:image" content="{{.ImageURL}}" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:title" content="{{.Title}}" />
+        <meta name="twitter:image" content="{{.ImageURL}}" />
+        {{end}}
         <meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)" />
         <meta name="theme-color" content="#0e0d14" media="(prefers-color-scheme: dark)" />
         <link rel="icon" type="image/svg+xml" href="/static/player/icon.svg" />

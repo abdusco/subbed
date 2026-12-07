@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
+	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -235,7 +238,7 @@ func newServer(cfg serverConfig) *echo.Echo {
 	adminPage := session.requireSession(true)
 	adminAPI := session.requireSession(false)
 
-	e.GET("/", servePage("index.html"))
+	e.GET("/", servePlayer(cfg.assets, playerMetadata{}))
 	e.GET("/api/video", handleVideoRequest(cfg.repo))
 
 	e.GET(loginPath, session.loginPage(servePage("login.html")))
@@ -275,16 +278,55 @@ func newServer(cfg serverConfig) *echo.Echo {
 		admin.POST("/yt-dlp/update", ytDlpUpdate(cfg.ytdlp))
 	}
 
+	e.GET("/static/index.html", servePlayer(cfg.assets, playerMetadata{}))
 	e.GET("/static/*", serveStatic(cfg.debug))
 	// the player is addressed as /<youtube url>
 	e.GET("/*", func(c echo.Context) error {
-		if _, ok := youtubeURLFromPath(c.Request().URL.EscapedPath()); !ok {
+		videoURL, ok := youtubeURLFromPath(c.Request().URL.EscapedPath())
+		if !ok {
 			return echo.ErrNotFound
 		}
-		return servePage("index.html")(c)
+		if c.Request().URL.RawQuery != "" {
+			videoURL += "?" + c.Request().URL.RawQuery
+		}
+		id, ok := youtubeVideoIDFromURL(videoURL)
+		if !ok {
+			return servePlayer(cfg.assets, playerMetadata{})(c)
+		}
+		video, err := cfg.repo.GetVideoByURL(c.Request().Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return servePlayer(cfg.assets, playerMetadata{})(c)
+		}
+		if err != nil {
+			return err
+		}
+		return servePlayer(cfg.assets, playerMetadata{
+			Title:    video.Title,
+			ImageURL: "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg",
+		})(c)
 	})
 
 	return e
+}
+
+type playerMetadata struct {
+	Title    string
+	ImageURL string
+}
+
+func servePlayer(assets fs.FS, metadata playerMetadata) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		page, err := template.ParseFS(assets, "index.html")
+		if err != nil {
+			return err
+		}
+		var body bytes.Buffer
+		if err := page.Execute(&body, metadata); err != nil {
+			return err
+		}
+		c.Response().Header().Set(echo.HeaderCacheControl, "no-cache")
+		return c.HTMLBlob(http.StatusOK, body.Bytes())
+	}
 }
 
 // servePage serves one file from the server's assets and makes browsers revalidate it, so a new version is picked up.

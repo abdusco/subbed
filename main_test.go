@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -59,8 +60,10 @@ func newTestAppFor(t *testing.T, configure func(cfg *serverConfig)) *testApp {
 	require.NoError(t, err)
 	t.Cleanup(func() { repo.Close() })
 
+	playerPage, err := fs.ReadFile(embeddedStatic, "static/index.html")
+	require.NoError(t, err)
 	assets := fstest.MapFS{
-		"index.html":          {Data: []byte("<title>player</title>")},
+		"index.html":          {Data: playerPage},
 		"admin.html":          {Data: []byte("<title>admin</title>")},
 		"login.html":          {Data: []byte("<title>login</title>")},
 		"admin-sw.js":         {Data: []byte("// sw")},
@@ -94,6 +97,47 @@ func (a *testApp) do(method, target string, body io.Reader, headers map[string]s
 func (a *testApp) addVideo(rawURL, title string) *httptest.ResponseRecorder {
 	payload, _ := json.Marshal(map[string]string{"url": rawURL, "title": title})
 	return a.do(http.MethodPost, "/api/admin/videos", bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"}, true)
+}
+
+func TestYouTubeVideoIDFromURL(t *testing.T) {
+	tests := []struct {
+		url string
+		id  string
+	}{
+		{"https://youtu.be/jNQXAC9IVRw", "jNQXAC9IVRw"},
+		{"https://www.youtube.com/watch?v=jNQXAC9IVRw", "jNQXAC9IVRw"},
+		{"https://youtu.be/short", ""},
+		{"https://youtube.com/watch?v=abcdefghij%25", ""},
+		{"https://youtu.be/jNQXAC9IVRw/extra", ""},
+		{"https://example.com/watch?v=jNQXAC9IVRw", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			id, ok := youtubeVideoIDFromURL(tt.url)
+			assert.Equal(t, tt.id, id)
+			assert.Equal(t, tt.id != "", ok)
+		})
+	}
+}
+
+func TestVideoPreviewMetadata(t *testing.T) {
+	app := newTestApp(t)
+	require.Equal(t, http.StatusOK, app.addVideo("https://youtu.be/jNQXAC9IVRw", `A "title" & <video>`).Code)
+	for _, target := range []string{
+		"/https://youtu.be/jNQXAC9IVRw",
+		"/https://www.youtube.com/watch?v=jNQXAC9IVRw",
+	} {
+		t.Run(target, func(t *testing.T) {
+			rec := app.do(http.MethodGet, target, nil, nil, false)
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), `<title>A &#34;title&#34; &amp; &lt;video&gt; | subbed</title>`)
+			assert.Contains(t, rec.Body.String(), `property="og:title" content="A &#34;title&#34; &amp; &lt;video&gt;"`)
+			assert.Contains(t, rec.Body.String(), `https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg`)
+		})
+	}
+	rec := app.do(http.MethodGet, "/https://youtu.be/aaaaaaaaaaa", nil, nil, false)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "og:title")
 }
 
 type uploadParams struct {
