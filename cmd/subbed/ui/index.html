@@ -4,6 +4,11 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>subbed studio</title>
+        <link
+            rel="icon"
+            type="image/svg+xml"
+            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b4bdb'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='800' fill='white'%3ES%3C/text%3E%3C/svg%3E"
+        />
         <link rel="stylesheet" href="/style.css" />
         <script type="module" src="/app.js"></script>
     </head>
@@ -77,8 +82,8 @@
                         </label>
 
                         <label class="field">
-                            <span>Position from bottom (<output id="style-margin-out">7%</output>)</span>
-                            <input id="style-margin" type="range" min="2" max="45" step="1" value="7" />
+                            <span>Position from bottom (<output id="style-margin-out">10%</output>)</span>
+                            <input id="style-margin" type="range" min="2" max="45" step="1" value="10" />
                         </label>
 
                         <label class="field">
@@ -110,13 +115,15 @@
                             <span>Outline width (<output id="style-outline-out">0.16</output>)</span>
                             <input id="style-outline" type="range" min="0" max="0.3" step="0.02" value="0.16" />
                         </label>
+                    </div>
 
-                        <label class="field checkbox-field">
+                    <div class="style-toggles">
+                        <label class="checkbox-field">
                             <input id="style-bold" type="checkbox" checked />
                             <span>Bold text</span>
                         </label>
 
-                        <label class="field checkbox-field">
+                        <label class="checkbox-field">
                             <input id="preview-sample" type="checkbox" />
                             <span>Show sample text when paused between cues</span>
                         </label>

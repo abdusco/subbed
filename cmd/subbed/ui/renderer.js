@@ -25,13 +25,13 @@ export const STYLE_PRESETS = {
         bgOpacity: 0.72,
         outlineColor: "#000000",
         outlineWidth: 0,
-        bottomMargin: 7,
+        bottomMargin: 10,
         maxWidth: 88,
     },
     outline: {
         name: "Bold Outline",
         fontFamily: "sans",
-        fontSize: 5.2,
+        fontSize: 5.0,
         bold: true,
         textColor: "#ffffff",
         bgMode: "outline",
@@ -39,13 +39,13 @@ export const STYLE_PRESETS = {
         bgOpacity: 0,
         outlineColor: "#000000",
         outlineWidth: 0.16,
-        bottomMargin: 7,
+        bottomMargin: 10,
         maxWidth: 88,
     },
     cinema: {
         name: "Cinema Yellow",
         fontFamily: "sans",
-        fontSize: 5.0,
+        fontSize: 4.8,
         bold: true,
         textColor: "#ffe44d",
         bgMode: "outline",
@@ -53,13 +53,13 @@ export const STYLE_PRESETS = {
         bgOpacity: 0,
         outlineColor: "#000000",
         outlineWidth: 0.14,
-        bottomMargin: 7,
+        bottomMargin: 10,
         maxWidth: 88,
     },
     minimal: {
         name: "Clean Shadow",
         fontFamily: "sans",
-        fontSize: 4.8,
+        fontSize: 4.6,
         bold: false,
         textColor: "#ffffff",
         bgMode: "shadow",
@@ -67,7 +67,7 @@ export const STYLE_PRESETS = {
         bgOpacity: 0,
         outlineColor: "#000000",
         outlineWidth: 0,
-        bottomMargin: 7,
+        bottomMargin: 10,
         maxWidth: 88,
     },
 };
@@ -169,9 +169,7 @@ function hexToRgba(hex, alpha) {
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function wrapLine(ctx, text, maxWidth) {
-    if (ctx.measureText(text).width <= maxWidth) return [text];
-    const words = text.split(/\s+/);
+function wrapGreedy(ctx, words, maxWidth) {
     const lines = [];
     let current = "";
     for (const word of words) {
@@ -185,6 +183,32 @@ function wrapLine(ctx, text, maxWidth) {
     }
     if (current) lines.push(current);
     return lines;
+}
+
+// Wrap a line cleanly and balance line lengths so trailing words don't end up alone on a line.
+function wrapLine(ctx, text, maxWidth) {
+    const totalWidth = ctx.measureText(text).width;
+    if (totalWidth <= maxWidth) return [text];
+    const words = text.split(/\s+/).filter(Boolean);
+    const greedy = wrapGreedy(ctx, words, maxWidth);
+    const targetLines = greedy.length;
+    if (targetLines <= 1) return greedy;
+
+    // Binary search for the smallest width that still fits in targetLines for balanced wrapping.
+    let low = totalWidth / targetLines;
+    let high = maxWidth;
+    let best = greedy;
+    for (let step = 0; step < 8; step++) {
+        const mid = (low + high) / 2;
+        const attempt = wrapGreedy(ctx, words, mid);
+        if (attempt.length <= targetLines) {
+            best = attempt;
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    return best;
 }
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -206,9 +230,9 @@ export function renderCuesToCanvas(ctx, width, height, cues, style) {
     ctx.clearRect(0, 0, width, height);
     if (!cues || !cues.length || width <= 0 || height <= 0) return;
 
-    // Scale font relative to the shorter dimension on portrait videos so text stays readable without overflowing,
-    // and relative to height on landscape videos.
-    const refHeight = width < height ? Math.min(height, width * 1.35) : height;
+    // Scale font relative to height on landscape videos, and relative to width on portrait videos
+    // so text stays cleanly proportioned without awkward wrapping on 9:16 clips.
+    const refHeight = width < height ? Math.min(height, width * 0.85) : height;
     const fontSize = Math.max(12, Math.round(refHeight * (style.fontSize / 100)));
     const family = FONT_FAMILIES[style.fontFamily] || FONT_FAMILIES.sans;
     const weight = style.bold ? "700" : "500";
