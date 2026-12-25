@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,54 +229,93 @@ func (s *studio) loadVideo(ctx context.Context, source string) {
 		return
 	}
 
-	if err := s.cfg.ytdlp.Ensure(ctx); err != nil {
-		s.setVideoError(fmt.Errorf("yt-dlp setup failed: %w", err))
+	dlDir := filepath.Join(s.cfg.workDir, "videos", sourceHash(source))
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		s.setVideoError(err)
 		return
 	}
 
-	dlDir, err := os.MkdirTemp(s.cfg.workDir, "video-*")
+	var videoPath, title string
+	if cachedPath, cachedTitle, ok := findCachedVideo(dlDir); ok {
+		videoPath, title = cachedPath, cachedTitle
+	} else {
+		if err := s.cfg.ytdlp.Ensure(ctx); err != nil {
+			s.setVideoError(fmt.Errorf("yt-dlp setup failed: %w", err))
+			return
+		}
+		res, err := s.cfg.ytdlp.DownloadVideo(ctx, youtube.DownloadVideoParams{
+			VideoURL:    source,
+			Directory:   dlDir,
+			CookiesFile: s.cfg.cookiesFile,
+			Progress: func(fraction float64) {
+				s.mu.Lock()
+				if ctx.Err() == nil {
+					s.downloadProgress = fraction
+				}
+				s.mu.Unlock()
+			},
+		})
+		if err != nil {
+			s.setVideoError(err)
+			return
+		}
+		videoPath, title = res.Path, res.Title
+		saveCachedMeta(dlDir, videoPath, title)
+	}
+
+	info, err := probeVideo(ctx, videoPath)
 	if err != nil {
 		s.setVideoError(err)
 		return
 	}
 
-	res, err := s.cfg.ytdlp.DownloadVideo(ctx, youtube.DownloadVideoParams{
-		VideoURL:    source,
-		Directory:   dlDir,
-		CookiesFile: s.cfg.cookiesFile,
-		Progress: func(fraction float64) {
-			s.mu.Lock()
-			if ctx.Err() == nil {
-				s.downloadProgress = fraction
-			}
-			s.mu.Unlock()
-		},
-	})
-	if err != nil {
-		s.setVideoError(err)
-		return
-	}
-
-	info, err := probeVideo(ctx, res.Path)
-	if err != nil {
-		s.setVideoError(err)
-		return
-	}
-
-	title := res.Title
 	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(res.Path), filepath.Ext(res.Path))
+		title = strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath))
 	}
 
 	s.mu.Lock()
 	if ctx.Err() == nil {
-		s.videoPath = res.Path
+		s.videoPath = videoPath
 		s.title = title
 		s.info = info
 		s.downloadProgress = 1
 		s.videoStatus = "ready"
 	}
 	s.mu.Unlock()
+}
+
+func sourceHash(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:8])
+}
+
+type cachedMeta struct {
+	File  string `json:"file"`
+	Title string `json:"title"`
+}
+
+func saveCachedMeta(dir, videoPath, title string) {
+	data, err := json.Marshal(cachedMeta{File: filepath.Base(videoPath), Title: title})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, "meta.json"), data, 0o644)
+}
+
+func findCachedVideo(dir string) (string, string, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return "", "", false
+	}
+	var meta cachedMeta
+	if err := json.Unmarshal(data, &meta); err != nil || meta.File == "" {
+		return "", "", false
+	}
+	full := filepath.Join(dir, filepath.Base(meta.File))
+	if stat, err := os.Stat(full); err != nil || stat.IsDir() || stat.Size() == 0 {
+		return "", "", false
+	}
+	return full, meta.Title, true
 }
 
 func (s *studio) setVideoError(err error) {

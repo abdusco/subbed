@@ -31,6 +31,7 @@ func main() {
 func run() error {
 	var (
 		outDir          string
+		workDir         string
 		cookiesFile     string
 		addr            string
 		noOpen          bool
@@ -40,7 +41,9 @@ func run() error {
 		debug           bool
 	)
 
+	defaultWorkDir := filepath.Join(os.TempDir(), "subbed")
 	flag.StringVar(&outDir, "out", ".", "directory where exported videos and subtitles are saved")
+	flag.StringVar(&workDir, "work-dir", defaultWorkDir, "directory where downloaded source videos are cached")
 	flag.StringVar(&cookiesFile, "cookies", "", "path to a Netscape cookies.txt file for yt-dlp")
 	flag.StringVar(&addr, "addr", "127.0.0.1:0", "local address to listen on")
 	flag.BoolVar(&noOpen, "no-open", false, "do not open the browser automatically")
@@ -86,11 +89,14 @@ func run() error {
 		cookiesFile = absCookies
 	}
 
-	workDir, err := os.MkdirTemp("", "subbed-cli-*")
+	absWork, err := filepath.Abs(workDir)
 	if err != nil {
+		return fmt.Errorf("resolve work directory: %w", err)
+	}
+	if err := os.MkdirAll(absWork, 0o755); err != nil {
 		return fmt.Errorf("create work directory: %w", err)
 	}
-	defer os.RemoveAll(workDir)
+	workDir = absWork
 
 	if ytdlpPath == "" {
 		cacheDir, err := os.UserCacheDir()
@@ -131,6 +137,7 @@ func run() error {
 	}
 
 	fmt.Fprintf(os.Stderr, "subbed studio running at %s\n", url)
+	fmt.Fprintf(os.Stderr, "Downloads cached in %s\n", workDir)
 	fmt.Fprintf(os.Stderr, "Exports will be saved to %s (press Ctrl+C to quit)\n", absOut)
 	if !noOpen {
 		openBrowser(url)

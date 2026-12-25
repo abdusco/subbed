@@ -181,3 +181,21 @@ func mustJSON(t *testing.T, v any) string {
 	require.NoError(t, err)
 	return string(b)
 }
+
+func TestCachedDownloadLookup(t *testing.T) {
+	dir := t.TempDir()
+	assert.Equal(t, sourceHash("https://x.com/a/status/1"), sourceHash("https://x.com/a/status/1"))
+	assert.NotEqual(t, sourceHash("https://x.com/a/status/1"), sourceHash("https://x.com/a/status/2"))
+
+	_, _, ok := findCachedVideo(dir)
+	assert.False(t, ok)
+
+	clip := filepath.Join(dir, "clip.mp4")
+	require.NoError(t, os.WriteFile(clip, []byte("video-bytes"), 0o644))
+	saveCachedMeta(dir, clip, "My Clip")
+
+	gotPath, gotTitle, ok := findCachedVideo(dir)
+	require.True(t, ok)
+	assert.Equal(t, clip, gotPath)
+	assert.Equal(t, "My Clip", gotTitle)
+}
