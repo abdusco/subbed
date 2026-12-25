@@ -40,12 +40,28 @@
 
                 <div class="video-head">
                     <h1 id="video-title" class="video-title">No video loaded</h1>
-                    <span id="video-meta" class="meta"></span>
+                    <div class="video-head-right">
+                        <span id="video-meta" class="meta"></span>
+                        <div id="quality-switch" class="quality-switch hidden">
+                            <select id="quality-select" aria-label="Change resolution"></select>
+                            <button id="btn-redownload" class="btn btn-small" type="button">Switch</button>
+                        </div>
+                    </div>
                 </div>
 
                 <div id="stage" class="stage">
                     <div id="stage-empty" class="stage-empty">
                         <p>Paste any yt-dlp URL above or run <code>subbed &lt;url&gt;</code> from your terminal.</p>
+                    </div>
+                    <div id="stage-select" class="stage-select hidden">
+                        <img id="select-thumb" class="select-thumb hidden" alt="" />
+                        <div class="select-controls">
+                            <p id="select-hint" class="select-hint">Choose a resolution to download:</p>
+                            <div class="select-row">
+                                <select id="resolution-select" aria-label="Video resolution"></select>
+                                <button id="btn-download" class="btn btn-primary" type="button">Download video</button>
+                            </div>
+                        </div>
                     </div>
                     <div id="stage-loading" class="stage-empty hidden">
                         <span class="spinner"></span>
@@ -136,6 +152,10 @@
                         <h2>Export</h2>
                         <span id="export-hint" class="hint"></span>
                     </div>
+                    <label class="checkbox-field export-option">
+                        <input id="export-whatsapp" type="checkbox" />
+                        <span>WhatsApp compatible (H.264 / AAC, max 1280px wide)</span>
+                    </label>
                     <div class="export-actions">
                         <button id="btn-export-hard" class="btn btn-primary" type="button" disabled>
                             Export Hard-coded MP4

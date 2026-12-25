@@ -318,3 +318,33 @@ echo "/tmp/2136114724777435206.mp4"
 	assert.Equal(t, "/tmp/2136114724777435206.mp4", res.Path)
 	assert.Equal(t, []float64{0.5, 1}, seen)
 }
+
+func TestYtDlpFetchFormats(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "yt-dlp")
+	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+cat <<'EOF'
+{
+  "title": "Sample Video",
+  "thumbnail": "https://example.com/thumb.jpg",
+  "duration": 31.1,
+  "formats": [
+    {"vcodec": "none", "height": 0},
+    {"vcodec": "avc1", "width": 480, "height": 854, "filesize": 1200000},
+    {"vcodec": "avc1", "width": 720, "height": 1280, "filesize": 3500000},
+    {"vcodec": "vp9", "width": 720, "height": 1280, "filesize": 2800000}
+  ]
+}
+EOF
+`), 0o755))
+
+	ytdlp := newTestYtDlp(script)
+	res, err := ytdlp.FetchFormats(context.Background(), FetchFormatsParams{VideoURL: "https://x.com/test/status/1"})
+	require.NoError(t, err)
+	assert.Equal(t, "Sample Video", res.Title)
+	assert.Equal(t, "https://example.com/thumb.jpg", res.Thumbnail)
+	require.Len(t, res.Resolutions, 2)
+	assert.Equal(t, 1280, res.Resolutions[0].Height)
+	assert.Equal(t, "1280p (720×1280)", res.Resolutions[0].Label)
+	assert.Equal(t, 854, res.Resolutions[1].Height)
+}

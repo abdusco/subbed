@@ -15,6 +15,7 @@ const state = {
     activeCues: [],
     editorDirty: false,
     loadedSourceKey: "",
+    resolutionsKey: "",
     style: { ...STYLE_PRESETS.classic },
     activePreset: "classic",
     renderingHard: false,
@@ -276,6 +277,32 @@ function populateLanguages(languages) {
     tlSelect.value = "tr";
 }
 
+function populateResolutions(resolutions, selectedHeight) {
+    const key = JSON.stringify(resolutions || []);
+    if (state.resolutionsKey === key) return;
+    state.resolutionsKey = key;
+
+    for (const id of ["resolution-select", "quality-select"]) {
+        const sel = $(id);
+        sel.innerHTML = "";
+        if (resolutions && resolutions.length > 0) {
+            for (const r of resolutions) {
+                const opt = document.createElement("option");
+                opt.value = String(r.height);
+                const size = r.filesize ? ` · ~${formatSize(r.filesize)}` : "";
+                opt.textContent = `${r.label}${size}`;
+                sel.appendChild(opt);
+            }
+        }
+        const best = document.createElement("option");
+        best.value = "0";
+        best.textContent = "Best available";
+        sel.appendChild(best);
+
+        sel.value = selectedHeight ? String(selectedHeight) : (resolutions?.[0] ? String(resolutions[0].height) : "0");
+    }
+}
+
 function updateButtons() {
     const s = state.server;
     const ready = s?.video_status === "ready";
@@ -315,14 +342,36 @@ async function refreshState() {
     if (s.video_status === "error") banner.textContent = s.video_error || "Failed to load video";
 
     $("stage-empty").classList.toggle("hidden", s.video_status !== "idle" && s.video_status !== "error");
-    $("stage-loading").classList.toggle("hidden", s.video_status !== "downloading");
+    $("stage-select").classList.toggle("hidden", s.video_status !== "select");
+    $("stage-loading").classList.toggle("hidden", s.video_status !== "probing" && s.video_status !== "downloading");
     $("player-wrap").classList.toggle("hidden", s.video_status !== "ready");
 
-    if (s.video_status === "downloading") {
+    populateResolutions(s.resolutions, s.selected_height);
+
+    const hasResolutions = (s.resolutions?.length ?? 0) > 1;
+    $("quality-switch").classList.toggle("hidden", s.video_status !== "ready" || !hasResolutions);
+
+    if (s.video_status === "probing") {
+        $("download-progress").removeAttribute("value");
+        $("download-label").textContent = "Fetching available resolutions...";
+        $("video-title").textContent = "Loading video info...";
+        $("video-meta").textContent = "";
+    } else if (s.video_status === "select") {
+        $("video-title").textContent = s.title || "Ready to download";
+        document.title = s.title ? `${s.title} – subbed studio` : "subbed studio";
+        $("video-meta").textContent = "";
+        const thumb = $("select-thumb");
+        if (s.thumbnail) {
+            thumb.src = s.thumbnail;
+            thumb.classList.remove("hidden");
+        } else {
+            thumb.classList.add("hidden");
+        }
+    } else if (s.video_status === "downloading") {
         const pct = Math.round((s.download_progress || 0) * 100);
         $("download-progress").value = pct;
         $("download-label").textContent = pct > 0 ? `Downloading video (${pct}%)...` : "Downloading video...";
-        $("video-title").textContent = "Downloading...";
+        $("video-title").textContent = s.title || "Downloading...";
         $("video-meta").textContent = "";
     } else if (s.video_status === "ready") {
         $("video-title").textContent = s.title || "Loaded video";
@@ -332,7 +381,7 @@ async function refreshState() {
         if (s.info?.duration) parts.push(formatDuration(s.info.duration));
         $("video-meta").textContent = parts.join(" · ");
 
-        const key = `${s.source}|${s.title}|${s.info?.duration}`;
+        const key = `${s.source}|${s.selected_height}|${s.info?.width}x${s.info?.height}|${s.info?.duration}`;
         if (state.loadedSourceKey !== key) {
             state.loadedSourceKey = key;
             const video = $("video");
@@ -379,7 +428,8 @@ async function refreshState() {
     renderExports();
     updateButtons();
 
-    const shouldPoll = s.video_status === "downloading" || s.task?.status === "running";
+    const shouldPoll =
+        s.video_status === "probing" || s.video_status === "downloading" || s.task?.status === "running";
     clearTimeout(state.pollTimer);
     if (shouldPoll) {
         state.pollTimer = setTimeout(refreshState, 600);
@@ -427,6 +477,7 @@ async function exportHardCoded() {
 
         const form = new FormData();
         form.append("language", track.language);
+        form.append("whatsapp", $("export-whatsapp").checked ? "true" : "false");
         form.append("segments", JSON.stringify(segments));
         blobs.forEach((blob, idx) => form.append(`frame_${idx}`, blob, `cue_${idx}.png`));
 
@@ -463,6 +514,7 @@ window.addEventListener("DOMContentLoaded", () => {
             state.activeTrackId = "";
             state.editorDirty = false;
             state.loadedSourceKey = "";
+            state.resolutionsKey = "";
             await api("/api/load", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -473,6 +525,23 @@ window.addEventListener("DOMContentLoaded", () => {
             showToast(err.message);
         }
     });
+
+    const triggerDownload = async (selectId) => {
+        const maxHeight = Number($(selectId).value) || 0;
+        try {
+            await api("/api/download", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ max_height: maxHeight }),
+            });
+            await refreshState();
+        } catch (err) {
+            showToast(err.message);
+        }
+    };
+
+    $("btn-download").addEventListener("click", () => triggerDownload("resolution-select"));
+    $("btn-redownload").addEventListener("click", () => triggerDownload("quality-select"));
 
     $("file-upload").addEventListener("change", async (e) => {
         const file = e.target.files?.[0];
@@ -566,7 +635,7 @@ window.addEventListener("DOMContentLoaded", () => {
             await api("/api/export/soft", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({}),
+                body: JSON.stringify({ whatsapp: $("export-whatsapp").checked }),
             });
             await refreshState();
         } catch (err) {

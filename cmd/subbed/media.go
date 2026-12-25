@@ -121,9 +121,10 @@ type softSubTrack struct {
 	Content  string
 }
 
-// exportSoftSub muxes one or more SRT subtitle tracks into a WhatsApp-compatible MP4.
-// Compatible sources are remuxed without re-encoding; incompatible ones are transcoded to H.264/AAC/yuv420p.
-func exportSoftSub(ctx context.Context, videoPath string, info videoInfo, tracks []softSubTrack, outPath string) error {
+// exportSoftSub muxes one or more SRT subtitle tracks into an MP4.
+// When whatsapp is true, incompatible sources are transcoded to WhatsApp-compatible H.264/AAC/yuv420p (max 1280px wide);
+// otherwise (or when already compatible), streams are copied without re-encoding.
+func exportSoftSub(ctx context.Context, videoPath string, info videoInfo, tracks []softSubTrack, whatsapp bool, outPath string) error {
 	if len(tracks) == 0 {
 		return errors.New("at least one subtitle track is required")
 	}
@@ -146,7 +147,7 @@ func exportSoftSub(ctx context.Context, videoPath string, info videoInfo, tracks
 	for i := range tracks {
 		args = append(args, "-map", fmt.Sprintf("%d:0", i+1))
 	}
-	if info.isWhatsAppCompatible() {
+	if !whatsapp || info.isWhatsAppCompatible() {
 		args = append(args, "-c:v", "copy", "-c:a", "copy")
 	} else {
 		args = append(args,
@@ -155,7 +156,10 @@ func exportSoftSub(ctx context.Context, videoPath string, info videoInfo, tracks
 			"-c:a", "aac", "-b:a", "128k", "-ac", "2",
 		)
 	}
-	args = append(args, "-c:s", "mov_text", "-map_metadata", "-1")
+	args = append(args, "-c:s", "mov_text")
+	if whatsapp {
+		args = append(args, "-map_metadata", "-1")
+	}
 	for i, track := range tracks {
 		iso := subtitle.ISO639_2(track.Language)
 		title := subtitle.LanguageName(track.Language)
@@ -186,12 +190,13 @@ type hardSubParams struct {
 	Info      videoInfo
 	Segments  []overlaySegment
 	ImageDir  string
+	WhatsApp  bool
 	OutPath   string
 	Progress  func(float64)
 }
 
-// exportHardSub burns rendered transparent PNG subtitle frames onto the video and outputs a WhatsApp-compatible
-// H.264/AAC/yuv420p MP4 (capped at 1280px width, even dimensions, faststart, stripped container metadata).
+// exportHardSub burns rendered transparent PNG subtitle frames onto the video.
+// When WhatsApp is true, it caps width at 1280px, uses H.264 High@4.0 CRF 23, AAC audio, and strips metadata.
 // Because it only uses core ffmpeg filters (no libass or libfreetype required), it works on minimal ffmpeg builds too.
 func exportHardSub(ctx context.Context, p hardSubParams) error {
 	blankPath := filepath.Join(p.ImageDir, "blank.png")
@@ -205,23 +210,34 @@ func exportHardSub(ctx context.Context, p hardSubParams) error {
 		return fmt.Errorf("write concat script: %w", err)
 	}
 
+	filter := "[0:v][1:v]overlay=0:0:eof_action=pass,scale='trunc(iw/2)*2':'trunc(ih/2)*2',format=yuv420p[v]"
+	if p.WhatsApp {
+		filter = "[0:v][1:v]overlay=0:0:eof_action=pass,scale='trunc(min(1280,iw)/2)*2':-2,format=yuv420p[v]"
+	}
+
 	args := []string{
 		"-y",
 		"-i", p.VideoPath,
 		"-f", "concat", "-safe", "0", "-i", concatPath,
-		"-filter_complex", "[0:v][1:v]overlay=0:0:eof_action=pass,scale='trunc(min(1280,iw)/2)*2':-2,format=yuv420p[v]",
+		"-filter_complex", filter,
 		"-map", "[v]",
 		"-map", "0:a:0?",
-		"-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+	}
+	if p.WhatsApp {
+		args = append(args, "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p")
+	} else {
+		args = append(args, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p")
 	}
 	if p.Info.AudioCodec == "aac" {
 		args = append(args, "-c:a", "copy")
 	} else {
 		args = append(args, "-c:a", "aac", "-b:a", "128k", "-ac", "2")
 	}
+	args = append(args, "-movflags", "+faststart")
+	if p.WhatsApp {
+		args = append(args, "-map_metadata", "-1")
+	}
 	args = append(args,
-		"-movflags", "+faststart",
-		"-map_metadata", "-1",
 		"-progress", "pipe:1", "-nostats",
 		p.OutPath,
 	)

@@ -228,17 +228,17 @@ func TestExportIncompatibleSourceProducesWhatsAppMP4(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, info.isWhatsAppCompatible())
 
-	// Soft-sub export should transcode to WhatsApp-compatible H.264/AAC/yuv420p.
+	// Soft-sub export with whatsapp=true should transcode to WhatsApp-compatible H.264/AAC/yuv420p.
 	softOut := filepath.Join(dir, "soft.mp4")
 	require.NoError(t, exportSoftSub(context.Background(), webm, info, []softSubTrack{
 		{Language: "en", Content: "1\n00:00:00,000 --> 00:00:00,800\nHi\n"},
-	}, softOut))
+	}, true, softOut))
 
 	probedSoft, err := probeVideo(context.Background(), softOut)
 	require.NoError(t, err)
 	assert.True(t, probedSoft.isWhatsAppCompatible(), "soft export info: %+v", probedSoft)
 
-	// Hard-sub export should also produce WhatsApp-compatible H.264/AAC/yuv420p.
+	// Hard-sub export with whatsapp=true should also produce WhatsApp-compatible H.264/AAC/yuv420p.
 	hardOut := filepath.Join(dir, "hard.mp4")
 	frameDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(frameDir, "cue_0.png"), makeSolidPNG(t, 160, 90, color.RGBA{R: 255, G: 255, B: 255, A: 255}), 0o600))
@@ -247,6 +247,7 @@ func TestExportIncompatibleSourceProducesWhatsAppMP4(t *testing.T) {
 		Info:      info,
 		Segments:  []overlaySegment{{Start: 0.1, End: 0.8, ImageIndex: 0}},
 		ImageDir:  frameDir,
+		WhatsApp:  true,
 		OutPath:   hardOut,
 	}))
 

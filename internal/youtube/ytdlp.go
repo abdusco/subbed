@@ -2,7 +2,9 @@ package youtube
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -274,11 +277,122 @@ func (y *YtDlp) DownloadAudio(ctx context.Context, p DownloadAudioParams) (strin
 	return path, nil
 }
 
+type FetchFormatsParams struct {
+	VideoURL    string
+	CookiesFile string
+}
+
+// VideoResolution is one downloadable video resolution option returned by yt-dlp.
+type VideoResolution struct {
+	Height   int    `json:"height"`
+	Width    int    `json:"width"`
+	Label    string `json:"label"`
+	Filesize int64  `json:"filesize,omitempty"`
+}
+
+type VideoFormatsResult struct {
+	Title       string            `json:"title"`
+	Thumbnail   string            `json:"thumbnail,omitempty"`
+	Duration    float64           `json:"duration,omitempty"`
+	Resolutions []VideoResolution `json:"resolutions"`
+}
+
+// FetchFormats inspects a URL with yt-dlp without downloading the media and returns its title and available resolutions.
+func (y *YtDlp) FetchFormats(ctx context.Context, p FetchFormatsParams) (VideoFormatsResult, error) {
+	y.mutex.RLock()
+	defer y.mutex.RUnlock()
+
+	arguments := []string{
+		"--no-playlist",
+		"--dump-single-json",
+		"--no-download",
+		"--no-warnings",
+	}
+	if _, err := y.lookPath("node"); err == nil {
+		arguments = append(arguments, "--js-runtimes", "node")
+	}
+	arguments = append(arguments, "--remote-components", "ejs:github")
+	if p.CookiesFile != "" {
+		arguments = append(arguments, "--cookies", p.CookiesFile)
+	}
+	arguments = append(arguments, "--", p.VideoURL)
+
+	var stdout bytes.Buffer
+	stderr := &lineWriter{emit: func(line string) {
+		logger.FromCtx(ctx).Debug("yt-dlp: " + line)
+	}}
+	command := exec.CommandContext(ctx, y.binary().Path, arguments...)
+	command.Stdout, command.Stderr = &stdout, stderr
+	stopWithChildren(command)
+	err := command.Run()
+	stderr.Flush()
+	if err != nil {
+		return VideoFormatsResult{}, fmt.Errorf("yt-dlp format lookup failed: %w: %s", err, stderr.Last())
+	}
+
+	var raw struct {
+		Title     string  `json:"title"`
+		Thumbnail string  `json:"thumbnail"`
+		Duration  float64 `json:"duration"`
+		Formats   []struct {
+			VCodec         string `json:"vcodec"`
+			Width          int    `json:"width"`
+			Height         int    `json:"height"`
+			Filesize       int64  `json:"filesize"`
+			FilesizeApprox int64  `json:"filesize_approx"`
+		} `json:"formats"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
+		return VideoFormatsResult{}, fmt.Errorf("parse yt-dlp metadata: %w", err)
+	}
+
+	byHeight := map[int]VideoResolution{}
+	for _, f := range raw.Formats {
+		if f.Height <= 0 || f.VCodec == "none" {
+			continue
+		}
+		size := f.Filesize
+		if size == 0 {
+			size = f.FilesizeApprox
+		}
+		existing, found := byHeight[f.Height]
+		if !found || size > existing.Filesize || (existing.Width == 0 && f.Width > 0) {
+			label := fmt.Sprintf("%dp", f.Height)
+			if f.Width > 0 {
+				label = fmt.Sprintf("%dp (%d×%d)", f.Height, f.Width, f.Height)
+			}
+			byHeight[f.Height] = VideoResolution{
+				Height:   f.Height,
+				Width:    f.Width,
+				Label:    label,
+				Filesize: size,
+			}
+		}
+	}
+
+	resolutions := make([]VideoResolution, 0, len(byHeight))
+	for _, res := range byHeight {
+		resolutions = append(resolutions, res)
+	}
+	slices.SortFunc(resolutions, func(a, b VideoResolution) int {
+		return cmp.Compare(b.Height, a.Height)
+	})
+
+	return VideoFormatsResult{
+		Title:       strings.TrimSpace(raw.Title),
+		Thumbnail:   strings.TrimSpace(raw.Thumbnail),
+		Duration:    raw.Duration,
+		Resolutions: resolutions,
+	}, nil
+}
+
 type DownloadVideoParams struct {
 	VideoURL    string
 	Directory   string
 	CookiesFile string
-	Progress    func(float64)
+	// MaxHeight caps the downloaded video height (e.g. 720); 0 downloads the best available quality.
+	MaxHeight int
+	Progress  func(float64)
 }
 
 type DownloadVideoResult struct {
@@ -292,10 +406,19 @@ func (y *YtDlp) DownloadVideo(ctx context.Context, p DownloadVideoParams) (Downl
 	y.mutex.RLock()
 	defer y.mutex.RUnlock()
 
+	formatSpec := "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+	if p.MaxHeight > 0 {
+		h := p.MaxHeight
+		formatSpec = fmt.Sprintf(
+			"bestvideo[height<=%d][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=%d][ext=mp4]+bestaudio[ext=m4a]/best[height<=%d][ext=mp4]/best[height<=%d]/best",
+			h, h, h, h,
+		)
+	}
+
 	arguments := []string{
 		"--no-playlist", "--newline",
 		"--progress", "--progress-template", "download:" + progressPrefix + "%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
-		"--format", "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+		"--format", formatSpec,
 		"--merge-output-format", "mp4",
 		"--output", filepath.Join(p.Directory, "%(id)s.%(ext)s"),
 		"--no-simulate",

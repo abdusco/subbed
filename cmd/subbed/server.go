@@ -66,11 +66,14 @@ type exportItem struct {
 }
 
 type stateSnapshot struct {
-	VideoStatus      string                    `json:"video_status"` // idle | downloading | ready | error
+	VideoStatus      string                    `json:"video_status"` // idle | probing | select | downloading | ready | error
 	VideoError       string                    `json:"video_error,omitempty"`
 	DownloadProgress float64                   `json:"download_progress"`
 	Source           string                    `json:"source"`
 	Title            string                    `json:"title"`
+	Thumbnail        string                    `json:"thumbnail,omitempty"`
+	Resolutions      []youtube.VideoResolution `json:"resolutions"`
+	SelectedHeight   int                       `json:"selected_height"`
 	Info             videoInfo                 `json:"info"`
 	Tracks           []track                   `json:"tracks"`
 	Task             *taskState                `json:"task"`
@@ -91,6 +94,9 @@ type studio struct {
 	downloadProgress float64
 	source           string
 	title            string
+	thumbnail        string
+	resolutions      []youtube.VideoResolution
+	selectedHeight   int
 	videoPath        string
 	info             videoInfo
 	tracks           []track
@@ -112,6 +118,7 @@ func newStudio(cfg studioConfig) *studio {
 	return &studio{
 		cfg:         cfg,
 		videoStatus: "idle",
+		resolutions: []youtube.VideoResolution{},
 		tracks:      []track{},
 		exports:     []exportItem{},
 	}
@@ -128,6 +135,7 @@ func (s *studio) routes() http.Handler {
 	mux.Handle("GET /", fileServer)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/load", s.handleLoad)
+	mux.HandleFunc("POST /api/download", s.handleDownload)
 	mux.HandleFunc("GET /api/video", s.handleVideo)
 	mux.HandleFunc("POST /api/tracks", s.handleAddTrack)
 	mux.HandleFunc("PUT /api/tracks/{id}", s.handleUpdateTrack)
@@ -145,6 +153,8 @@ func (s *studio) snapshot() stateSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	resolutions := make([]youtube.VideoResolution, len(s.resolutions))
+	copy(resolutions, s.resolutions)
 	tracks := make([]track, len(s.tracks))
 	copy(tracks, s.tracks)
 	exports := make([]exportItem, len(s.exports))
@@ -161,6 +171,9 @@ func (s *studio) snapshot() stateSnapshot {
 		DownloadProgress: s.downloadProgress,
 		Source:           s.source,
 		Title:            s.title,
+		Thumbnail:        s.thumbnail,
+		Resolutions:      resolutions,
+		SelectedHeight:   s.selectedHeight,
 		Info:             s.info,
 		Tracks:           tracks,
 		Task:             taskCopy,
@@ -189,22 +202,25 @@ func (s *studio) startLoad(source string) {
 	}
 	ctx, cancel := context.WithCancel(logger.ToCtx(s.cfg.ctx, s.cfg.logger))
 	s.loadCancel = cancel
-	s.videoStatus = "downloading"
+	s.videoStatus = "probing"
 	s.videoError = ""
 	s.downloadProgress = 0
 	s.source = source
 	s.title = ""
+	s.thumbnail = ""
+	s.resolutions = []youtube.VideoResolution{}
+	s.selectedHeight = 0
 	s.videoPath = ""
 	s.info = videoInfo{}
 	s.tracks = []track{}
 	s.task = nil
 	s.mu.Unlock()
 
-	go s.loadVideo(ctx, source)
+	go s.probeSource(ctx, source)
 }
 
-func (s *studio) loadVideo(ctx context.Context, source string) {
-	// If source points to a local file, use it directly without yt-dlp.
+func (s *studio) probeSource(ctx context.Context, source string) {
+	// If source points to a local file, load it immediately without yt-dlp.
 	if stat, err := os.Stat(source); err == nil && !stat.IsDir() {
 		absPath, err := filepath.Abs(source)
 		if err != nil {
@@ -229,7 +245,62 @@ func (s *studio) loadVideo(ctx context.Context, source string) {
 		return
 	}
 
-	dlDir := filepath.Join(s.cfg.workDir, "videos", sourceHash(source))
+	if err := s.cfg.ytdlp.Ensure(ctx); err != nil {
+		s.setVideoError(fmt.Errorf("yt-dlp setup failed: %w", err))
+		return
+	}
+
+	formats, err := s.cfg.ytdlp.FetchFormats(ctx, youtube.FetchFormatsParams{
+		VideoURL:    source,
+		CookiesFile: s.cfg.cookiesFile,
+	})
+	if err != nil {
+		s.setVideoError(err)
+		return
+	}
+
+	s.mu.Lock()
+	if ctx.Err() == nil {
+		s.title = formats.Title
+		s.thumbnail = formats.Thumbnail
+		s.resolutions = formats.Resolutions
+		if len(formats.Resolutions) > 0 {
+			s.selectedHeight = formats.Resolutions[0].Height
+		}
+		s.videoStatus = "select"
+	}
+	s.mu.Unlock()
+}
+
+func (s *studio) startDownload(maxHeight int) error {
+	s.mu.Lock()
+	if s.source == "" {
+		s.mu.Unlock()
+		return errors.New("no video URL loaded")
+	}
+	if s.videoStatus == "probing" || s.videoStatus == "downloading" {
+		s.mu.Unlock()
+		return errors.New("video is already loading")
+	}
+	if s.loadCancel != nil {
+		s.loadCancel()
+	}
+	ctx, cancel := context.WithCancel(logger.ToCtx(s.cfg.ctx, s.cfg.logger))
+	s.loadCancel = cancel
+	s.videoStatus = "downloading"
+	s.videoError = ""
+	s.downloadProgress = 0
+	s.selectedHeight = maxHeight
+	source := s.source
+	s.mu.Unlock()
+
+	go s.downloadSource(ctx, source, maxHeight)
+	return nil
+}
+
+func (s *studio) downloadSource(ctx context.Context, source string, maxHeight int) {
+	cacheKey := sourceHash(fmt.Sprintf("%s#%d", source, maxHeight))
+	dlDir := filepath.Join(s.cfg.workDir, "videos", cacheKey)
 	if err := os.MkdirAll(dlDir, 0o755); err != nil {
 		s.setVideoError(err)
 		return
@@ -247,6 +318,7 @@ func (s *studio) loadVideo(ctx context.Context, source string) {
 			VideoURL:    source,
 			Directory:   dlDir,
 			CookiesFile: s.cfg.cookiesFile,
+			MaxHeight:   maxHeight,
 			Progress: func(fraction float64) {
 				s.mu.Lock()
 				if ctx.Err() == nil {
@@ -276,7 +348,9 @@ func (s *studio) loadVideo(ctx context.Context, source string) {
 	s.mu.Lock()
 	if ctx.Err() == nil {
 		s.videoPath = videoPath
-		s.title = title
+		if title != "" {
+			s.title = title
+		}
 		s.info = info
 		s.downloadProgress = 1
 		s.videoStatus = "ready"
@@ -321,7 +395,7 @@ func findCachedVideo(dir string) (string, string, bool) {
 func (s *studio) setVideoError(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.videoStatus == "downloading" {
+	if s.videoStatus == "downloading" || s.videoStatus == "probing" {
 		s.videoStatus = "error"
 		s.videoError = err.Error()
 	}
@@ -446,6 +520,22 @@ func (s *studio) handleLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startLoad(req.Source)
+	writeJSON(w, http.StatusAccepted, s.snapshot())
+}
+
+func (s *studio) handleDownload(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaxHeight int `json:"max_height"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if req.MaxHeight < 0 {
+		writeError(w, http.StatusBadRequest, "Invalid resolution")
+		return
+	}
+	if err := s.startDownload(req.MaxHeight); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusAccepted, s.snapshot())
 }
 
@@ -677,6 +767,7 @@ func (s *studio) handleTranslate(w http.ResponseWriter, r *http.Request) {
 func (s *studio) handleExportSoft(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TrackIDs []string `json:"track_ids"`
+		WhatsApp bool     `json:"whatsapp"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
 
@@ -718,9 +809,13 @@ func (s *studio) handleExportSoft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	outPath := uniqueOutputPath(s.cfg.outDir, sanitizeFilename(title)+"-softsub", ".mp4")
+	suffix := "-softsub"
+	if req.WhatsApp {
+		suffix += "-whatsapp"
+	}
+	outPath := uniqueOutputPath(s.cfg.outDir, sanitizeFilename(title)+suffix, ".mp4")
 	go func() {
-		if err := exportSoftSub(ctx, videoPath, info, chosen, outPath); err != nil {
+		if err := exportSoftSub(ctx, videoPath, info, chosen, req.WhatsApp, outPath); err != nil {
 			s.finishTask(taskID, 0, err)
 			return
 		}
@@ -748,6 +843,7 @@ func (s *studio) handleExportHard(w http.ResponseWriter, r *http.Request) {
 	if lang == "" {
 		lang = "sub"
 	}
+	whatsapp := r.FormValue("whatsapp") == "true" || r.FormValue("whatsapp") == "1"
 
 	s.mu.RLock()
 	videoPath := s.videoPath
@@ -804,7 +900,11 @@ func (s *studio) handleExportHard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	outPath := uniqueOutputPath(s.cfg.outDir, sanitizeFilename(title)+"-hardsub-"+lang, ".mp4")
+	suffix := "-hardsub-" + lang
+	if whatsapp {
+		suffix += "-whatsapp"
+	}
+	outPath := uniqueOutputPath(s.cfg.outDir, sanitizeFilename(title)+suffix, ".mp4")
 	go func() {
 		defer os.RemoveAll(imageDir)
 		err := exportHardSub(ctx, hardSubParams{
@@ -812,6 +912,7 @@ func (s *studio) handleExportHard(w http.ResponseWriter, r *http.Request) {
 			Info:      info,
 			Segments:  segments,
 			ImageDir:  imageDir,
+			WhatsApp:  whatsapp,
 			OutPath:   outPath,
 			Progress: func(fraction float64) {
 				s.updateTask(taskID, fraction, "Encoding hard-coded subtitles")
