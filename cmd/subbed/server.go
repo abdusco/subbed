@@ -683,6 +683,7 @@ func (s *studio) handleExportSoft(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	videoPath := s.videoPath
 	title := s.title
+	info := s.info
 	ready := s.videoStatus == "ready"
 	var chosen []softSubTrack
 	if len(req.TrackIDs) == 0 {
@@ -719,7 +720,7 @@ func (s *studio) handleExportSoft(w http.ResponseWriter, r *http.Request) {
 
 	outPath := uniqueOutputPath(s.cfg.outDir, sanitizeFilename(title)+"-softsub", ".mp4")
 	go func() {
-		if err := exportSoftSub(ctx, videoPath, chosen, outPath); err != nil {
+		if err := exportSoftSub(ctx, videoPath, info, chosen, outPath); err != nil {
 			s.finishTask(taskID, 0, err)
 			return
 		}
@@ -808,9 +809,7 @@ func (s *studio) handleExportHard(w http.ResponseWriter, r *http.Request) {
 		defer os.RemoveAll(imageDir)
 		err := exportHardSub(ctx, hardSubParams{
 			VideoPath: videoPath,
-			Width:     info.Width,
-			Height:    info.Height,
-			Duration:  info.Duration,
+			Info:      info,
 			Segments:  segments,
 			ImageDir:  imageDir,
 			OutPath:   outPath,

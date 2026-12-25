@@ -21,10 +21,22 @@ import (
 )
 
 type videoInfo struct {
-	Width    int     `json:"width"`
-	Height   int     `json:"height"`
-	Duration float64 `json:"duration"`
-	HasAudio bool    `json:"has_audio"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	Duration   float64 `json:"duration"`
+	HasAudio   bool    `json:"has_audio"`
+	VideoCodec string  `json:"video_codec"`
+	PixFmt     string  `json:"pix_fmt"`
+	AudioCodec string  `json:"audio_codec"`
+}
+
+// isWhatsAppCompatible reports whether the video streams can be remuxed directly for WhatsApp without re-encoding.
+func (v videoInfo) isWhatsAppCompatible() bool {
+	return v.VideoCodec == "h264" &&
+		v.PixFmt == "yuv420p" &&
+		(v.AudioCodec == "aac" || !v.HasAudio) &&
+		v.Width > 0 && v.Height > 0 &&
+		v.Width%2 == 0 && v.Height%2 == 0
 }
 
 // probeVideo inspects a video file with ffprobe and returns its display dimensions, duration and audio presence.
@@ -46,6 +58,8 @@ func probeVideo(ctx context.Context, path string) (videoInfo, error) {
 		} `json:"format"`
 		Streams []struct {
 			CodecType    string            `json:"codec_type"`
+			CodecName    string            `json:"codec_name"`
+			PixFmt       string            `json:"pix_fmt"`
 			Width        int               `json:"width"`
 			Height       int               `json:"height"`
 			Duration     string            `json:"duration"`
@@ -81,6 +95,8 @@ func probeVideo(ctx context.Context, path string) (videoInfo, error) {
 					w, h = h, w
 				}
 				info.Width, info.Height = w, h
+				info.VideoCodec = stream.CodecName
+				info.PixFmt = stream.PixFmt
 				if info.Duration == 0 {
 					if d, err := strconv.ParseFloat(stream.Duration, 64); err == nil && d > 0 {
 						info.Duration = d
@@ -88,7 +104,10 @@ func probeVideo(ctx context.Context, path string) (videoInfo, error) {
 				}
 			}
 		case "audio":
-			info.HasAudio = true
+			if !info.HasAudio {
+				info.HasAudio = true
+				info.AudioCodec = stream.CodecName
+			}
 		}
 	}
 	if info.Width == 0 || info.Height == 0 {
@@ -102,8 +121,9 @@ type softSubTrack struct {
 	Content  string
 }
 
-// exportSoftSub muxes one or more SRT subtitle tracks into an MP4 copy without re-encoding video or audio.
-func exportSoftSub(ctx context.Context, videoPath string, tracks []softSubTrack, outPath string) error {
+// exportSoftSub muxes one or more SRT subtitle tracks into a WhatsApp-compatible MP4.
+// Compatible sources are remuxed without re-encoding; incompatible ones are transcoded to H.264/AAC/yuv420p.
+func exportSoftSub(ctx context.Context, videoPath string, info videoInfo, tracks []softSubTrack, outPath string) error {
 	if len(tracks) == 0 {
 		return errors.New("at least one subtitle track is required")
 	}
@@ -122,11 +142,20 @@ func exportSoftSub(ctx context.Context, videoPath string, tracks []softSubTrack,
 		args = append(args, "-i", srtPath)
 	}
 
-	args = append(args, "-map", "0:v:0", "-map", "0:a?")
+	args = append(args, "-map", "0:v:0", "-map", "0:a:0?")
 	for i := range tracks {
 		args = append(args, "-map", fmt.Sprintf("%d:0", i+1))
 	}
-	args = append(args, "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text")
+	if info.isWhatsAppCompatible() {
+		args = append(args, "-c:v", "copy", "-c:a", "copy")
+	} else {
+		args = append(args,
+			"-vf", "scale='trunc(min(1280,iw)/2)*2':-2,format=yuv420p",
+			"-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-level", "4.0",
+			"-c:a", "aac", "-b:a", "128k", "-ac", "2",
+		)
+	}
+	args = append(args, "-c:s", "mov_text", "-map_metadata", "-1")
 	for i, track := range tracks {
 		iso := subtitle.ISO639_2(track.Language)
 		title := subtitle.LanguageName(track.Language)
@@ -154,25 +183,24 @@ type overlaySegment struct {
 
 type hardSubParams struct {
 	VideoPath string
-	Width     int
-	Height    int
-	Duration  float64
+	Info      videoInfo
 	Segments  []overlaySegment
 	ImageDir  string
 	OutPath   string
 	Progress  func(float64)
 }
 
-// exportHardSub burns rendered transparent PNG subtitle frames onto the video using ffmpeg's concat + overlay filters.
+// exportHardSub burns rendered transparent PNG subtitle frames onto the video and outputs a WhatsApp-compatible
+// H.264/AAC/yuv420p MP4 (capped at 1280px width, even dimensions, faststart, stripped container metadata).
 // Because it only uses core ffmpeg filters (no libass or libfreetype required), it works on minimal ffmpeg builds too.
 func exportHardSub(ctx context.Context, p hardSubParams) error {
 	blankPath := filepath.Join(p.ImageDir, "blank.png")
-	if err := writeBlankPNG(blankPath, p.Width, p.Height); err != nil {
+	if err := writeBlankPNG(blankPath, p.Info.Width, p.Info.Height); err != nil {
 		return fmt.Errorf("create blank overlay: %w", err)
 	}
 
 	concatPath := filepath.Join(p.ImageDir, "concat.txt")
-	script := buildConcatScript(p.Segments, p.Duration)
+	script := buildConcatScript(p.Segments, p.Info.Duration)
 	if err := os.WriteFile(concatPath, []byte(script), 0o600); err != nil {
 		return fmt.Errorf("write concat script: %w", err)
 	}
@@ -181,15 +209,22 @@ func exportHardSub(ctx context.Context, p hardSubParams) error {
 		"-y",
 		"-i", p.VideoPath,
 		"-f", "concat", "-safe", "0", "-i", concatPath,
-		"-filter_complex", "[0:v][1:v]overlay=0:0:eof_action=pass[v]",
+		"-filter_complex", "[0:v][1:v]overlay=0:0:eof_action=pass,scale='trunc(min(1280,iw)/2)*2':-2,format=yuv420p[v]",
 		"-map", "[v]",
-		"-map", "0:a?",
-		"-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-		"-c:a", "copy",
+		"-map", "0:a:0?",
+		"-c:v", "libx264", "-preset", "medium", "-crf", "23", "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+	}
+	if p.Info.AudioCodec == "aac" {
+		args = append(args, "-c:a", "copy")
+	} else {
+		args = append(args, "-c:a", "aac", "-b:a", "128k", "-ac", "2")
+	}
+	args = append(args,
 		"-movflags", "+faststart",
+		"-map_metadata", "-1",
 		"-progress", "pipe:1", "-nostats",
 		p.OutPath,
-	}
+	)
 
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	stdout, err := cmd.StdoutPipe()
@@ -205,9 +240,9 @@ func exportHardSub(ctx context.Context, p hardSubParams) error {
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if raw, ok := strings.CutPrefix(line, "out_time_us="); ok && p.Duration > 0 && p.Progress != nil {
+		if raw, ok := strings.CutPrefix(line, "out_time_us="); ok && p.Info.Duration > 0 && p.Progress != nil {
 			if us, err := strconv.ParseFloat(raw, 64); err == nil && us >= 0 {
-				p.Progress(min(max((us/1_000_000)/p.Duration, 0), 0.99))
+				p.Progress(min(max((us/1_000_000)/p.Info.Duration, 0), 0.99))
 			}
 		}
 	}

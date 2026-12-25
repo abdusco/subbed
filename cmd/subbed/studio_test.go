@@ -199,3 +199,58 @@ func TestCachedDownloadLookup(t *testing.T) {
 	assert.Equal(t, clip, gotPath)
 	assert.Equal(t, "My Clip", gotTitle)
 }
+
+func TestWhatsAppCompatibilityCheck(t *testing.T) {
+	assert.True(t, videoInfo{Width: 1280, Height: 720, VideoCodec: "h264", PixFmt: "yuv420p", HasAudio: true, AudioCodec: "aac"}.isWhatsAppCompatible())
+	assert.True(t, videoInfo{Width: 720, Height: 1280, VideoCodec: "h264", PixFmt: "yuv420p", HasAudio: false}.isWhatsAppCompatible())
+	assert.False(t, videoInfo{Width: 1280, Height: 720, VideoCodec: "vp9", PixFmt: "yuv420p", HasAudio: true, AudioCodec: "aac"}.isWhatsAppCompatible())
+	assert.False(t, videoInfo{Width: 1280, Height: 720, VideoCodec: "h264", PixFmt: "yuv444p", HasAudio: true, AudioCodec: "aac"}.isWhatsAppCompatible())
+	assert.False(t, videoInfo{Width: 1280, Height: 720, VideoCodec: "h264", PixFmt: "yuv420p", HasAudio: true, AudioCodec: "opus"}.isWhatsAppCompatible())
+	assert.False(t, videoInfo{Width: 721, Height: 1280, VideoCodec: "h264", PixFmt: "yuv420p", HasAudio: true, AudioCodec: "aac"}.isWhatsAppCompatible())
+}
+
+func TestExportIncompatibleSourceProducesWhatsAppMP4(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	// Create a non-WhatsApp source: VP9 + Opus in WebM.
+	webm := filepath.Join(dir, "input.webm")
+	cmd := exec.Command("ffmpeg", "-y",
+		"-f", "lavfi", "-i", "color=c=green:s=160x90:d=1:r=24",
+		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=1",
+		"-c:v", "libvpx-vp9", "-c:a", "libopus", "-shortest", webm,
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "create webm: %s", string(out))
+
+	info, err := probeVideo(context.Background(), webm)
+	require.NoError(t, err)
+	assert.False(t, info.isWhatsAppCompatible())
+
+	// Soft-sub export should transcode to WhatsApp-compatible H.264/AAC/yuv420p.
+	softOut := filepath.Join(dir, "soft.mp4")
+	require.NoError(t, exportSoftSub(context.Background(), webm, info, []softSubTrack{
+		{Language: "en", Content: "1\n00:00:00,000 --> 00:00:00,800\nHi\n"},
+	}, softOut))
+
+	probedSoft, err := probeVideo(context.Background(), softOut)
+	require.NoError(t, err)
+	assert.True(t, probedSoft.isWhatsAppCompatible(), "soft export info: %+v", probedSoft)
+
+	// Hard-sub export should also produce WhatsApp-compatible H.264/AAC/yuv420p.
+	hardOut := filepath.Join(dir, "hard.mp4")
+	frameDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(frameDir, "cue_0.png"), makeSolidPNG(t, 160, 90, color.RGBA{R: 255, G: 255, B: 255, A: 255}), 0o600))
+	require.NoError(t, exportHardSub(context.Background(), hardSubParams{
+		VideoPath: webm,
+		Info:      info,
+		Segments:  []overlaySegment{{Start: 0.1, End: 0.8, ImageIndex: 0}},
+		ImageDir:  frameDir,
+		OutPath:   hardOut,
+	}))
+
+	probedHard, err := probeVideo(context.Background(), hardOut)
+	require.NoError(t, err)
+	assert.True(t, probedHard.isWhatsAppCompatible(), "hard export info: %+v", probedHard)
+}
