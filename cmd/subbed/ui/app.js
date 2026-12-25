@@ -63,12 +63,10 @@ function syncOverlayRect() {
     const wrap = $("player-wrap");
     if (!video || !canvas || !wrap || !video.videoWidth || !video.videoHeight) return;
 
-    const vRect = video.getBoundingClientRect();
-    const wRect = wrap.getBoundingClientRect();
-    canvas.style.left = `${vRect.left - wRect.left}px`;
-    canvas.style.top = `${vRect.top - wRect.top}px`;
-    canvas.style.width = `${vRect.width}px`;
-    canvas.style.height = `${vRect.height}px`;
+    // Fit both layers to the actual picture, excluding the letterbox area.
+    const scale = Math.min(wrap.clientWidth / video.videoWidth, wrap.clientHeight / video.videoHeight);
+    video.style.width = canvas.style.width = `${video.videoWidth * scale}px`;
+    video.style.height = canvas.style.height = `${video.videoHeight * scale}px`;
 
     if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
         canvas.width = video.videoWidth;
@@ -159,6 +157,7 @@ function syncStyleInputs() {
 
     for (const btn of $("preset-buttons").querySelectorAll(".preset-btn")) {
         btn.classList.toggle("active", btn.dataset.preset === state.activePreset);
+        btn.setAttribute("aria-pressed", String(btn.dataset.preset === state.activePreset));
     }
 }
 
@@ -192,7 +191,7 @@ function renderTracks() {
     if (!tracks.length) {
         const empty = document.createElement("span");
         empty.className = "hint";
-        empty.textContent = "No subtitles yet. Transcribe audio, upload an SRT/VTT, or create one below.";
+        empty.textContent = "Transcribe the audio, upload subtitles or start a blank track below.";
         list.appendChild(empty);
         return;
     }
@@ -337,6 +336,7 @@ async function refreshState() {
     populateLanguages(s.languages || []);
 
     // Video status
+    $("video-title").title = s.title || "";
     const banner = $("video-banner");
     banner.classList.toggle("hidden", s.video_status !== "error");
     if (s.video_status === "error") banner.textContent = s.video_error || "Failed to load video";

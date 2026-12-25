@@ -7,15 +7,19 @@
         <link
             rel="icon"
             type="image/svg+xml"
-            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b4bdb'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='18' font-weight='800' fill='white'%3ES%3C/text%3E%3C/svg%3E"
+            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2366dec4'/%3E%3Cpath d='M7 13h5m4 0h9M7 19h10m4 0h4' stroke='%23102321' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E"
         />
         <link rel="stylesheet" href="/style.css" />
+        <script defer src="/static/alpinejs@3.x.x.min.js"></script>
         <script type="module" src="/app.js"></script>
     </head>
     <body>
         <header class="topbar">
             <div class="brand">
-                <span class="logo">S</span>
+                <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+                    <rect width="32" height="32" rx="9" fill="currentColor"/>
+                    <path d="M7 13h5m4 0h9M7 19h10m4 0h4" stroke="#102321" stroke-width="3" stroke-linecap="round"/>
+                </svg>
                 <span>subbed</span>
                 <span class="badge">studio</span>
             </div>
@@ -23,7 +27,8 @@
                 <input
                     id="source-input"
                     type="text"
-                    placeholder="Paste a video URL (X, YouTube, TikTok, Vimeo, Reddit...) or local file path"
+                    aria-label="Video URL or local file path"
+                    placeholder="Paste a video URL or local file path"
                     autocomplete="off"
                 />
                 <button class="btn btn-primary" type="submit">Load</button>
@@ -33,13 +38,12 @@
 
         <div id="toast" class="toast hidden" role="status"></div>
 
-        <main class="workspace">
-            <!-- Left column: Video preview + style picker + export -->
-            <section class="left-col">
+        <main class="workspace" x-data="{ styling: false }" :class="{ styling }">
+            <section class="preview">
                 <div id="video-banner" class="banner hidden"></div>
 
                 <div class="video-head">
-                    <h1 id="video-title" class="video-title">No video loaded</h1>
+                    <h1 id="video-title" class="video-title">Video preview</h1>
                     <div class="video-head-right">
                         <span id="video-meta" class="meta"></span>
                         <div id="quality-switch" class="quality-switch hidden">
@@ -51,7 +55,14 @@
 
                 <div id="stage" class="stage">
                     <div id="stage-empty" class="stage-empty">
-                        <p>Paste any yt-dlp URL above or run <code>subbed &lt;url&gt;</code> from your terminal.</p>
+                        <svg width="88" height="72" viewBox="0 0 88 72" fill="none" aria-hidden="true">
+                            <rect x="15" y="9" width="62" height="46" rx="9" transform="rotate(10 46 32)" fill="#213b38" stroke="#41756d"/>
+                            <rect x="8" y="15" width="64" height="46" rx="9" fill="#132826" stroke="currentColor" stroke-width="2"/>
+                            <path d="M35 26v17l14-8.5z" fill="currentColor"/>
+                            <path d="M19 51h10m6 0h15m6 0h5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+                        </svg>
+                        <h2>Load a video to get started</h2>
+                        <p>Enter a link or file path above. For online videos, you can choose the resolution before downloading.</p>
                     </div>
                     <div id="stage-select" class="stage-select hidden">
                         <img id="select-thumb" class="select-thumb hidden" alt="" />
@@ -74,12 +85,18 @@
                     </div>
                 </div>
 
-                <!-- Hard-coded subtitle style editor -->
+            </section>
+            <div class="tool-tabs" role="group" aria-label="Studio tools">
+                <button @click="styling = false" :aria-pressed="!styling">Subtitles</button>
+                <button @click="styling = true" :aria-pressed="styling">Style &amp; export</button>
+            </div>
+            <section class="design panel">
                 <section id="style-card" class="card">
                     <div class="card-head">
-                        <h2>Hard-coded subtitle style</h2>
-                        <div id="preset-buttons" class="presets"></div>
+                        <h2>Subtitle style</h2>
+                        <span class="hint">Hard-coded MP4</span>
                     </div>
+                    <div id="preset-buttons" class="presets"></div>
 
                     <div class="style-grid">
                         <label class="field">
@@ -98,7 +115,7 @@
                         </label>
 
                         <label class="field">
-                            <span>Position from bottom (<output id="style-margin-out">10%</output>)</span>
+                            <span>Bottom gap (<output id="style-margin-out">10%</output>)</span>
                             <input id="style-margin" type="range" min="2" max="45" step="1" value="10" />
                         </label>
 
@@ -141,7 +158,7 @@
 
                         <label class="checkbox-field">
                             <input id="preview-sample" type="checkbox" />
-                            <span>Show sample text when paused between cues</span>
+                            <span>Preview sample between cues</span>
                         </label>
                     </div>
                 </section>
@@ -154,34 +171,33 @@
                     </div>
                     <label class="checkbox-field export-option">
                         <input id="export-whatsapp" type="checkbox" />
-                        <span>WhatsApp compatible (H.264 / AAC, max 1280px wide)</span>
+                        <span>WhatsApp compatible <small>H.264 / AAC · up to 1280px wide</small></span>
                     </label>
                     <div class="export-actions">
                         <button id="btn-export-hard" class="btn btn-primary" type="button" disabled>
-                            Export Hard-coded MP4
+                            Hard-coded MP4
                         </button>
                         <button id="btn-export-soft" class="btn" type="button" disabled>
-                            Export Soft-coded MP4
+                            Soft-coded MP4
                         </button>
                         <button id="btn-export-srt" class="btn" type="button" disabled>
-                            Save &amp; Download SRT
+                            Save SRT
                         </button>
                     </div>
                     <div id="exports-list" class="exports-list"></div>
                 </section>
             </section>
 
-            <!-- Right column: Tracks, AI Transcribe/Translate, SRT Editor -->
-            <aside class="right-col">
-                <section id="task-card" class="card task-card hidden">
-                    <div class="task-row">
-                        <strong id="task-stage">Working...</strong>
-                        <span id="task-percent">0%</span>
-                    </div>
-                    <progress id="task-progress" max="100" value="0"></progress>
-                    <p id="task-error" class="error-text hidden"></p>
-                </section>
+            <section id="task-card" class="card task-card hidden" role="status">
+                <div class="task-row">
+                    <strong id="task-stage">Working...</strong>
+                    <span id="task-percent">0%</span>
+                </div>
+                <progress id="task-progress" max="100" value="0"></progress>
+                <p id="task-error" class="error-text hidden"></p>
+            </section>
 
+            <aside class="subtitles panel">
                 <section class="card">
                     <div class="card-head">
                         <h2>Subtitle tracks</h2>
@@ -221,7 +237,7 @@
 
                 <section class="card editor-card">
                     <div class="card-head">
-                        <h2>SRT Editor</h2>
+                        <h2>SRT editor</h2>
                         <div class="editor-actions">
                             <span id="editor-status" class="hint"></span>
                             <button id="btn-new-srt" class="btn btn-small" type="button">New blank</button>
@@ -230,6 +246,7 @@
                     </div>
                     <textarea
                         id="srt-editor"
+                        aria-label="SRT subtitles"
                         class="srt-editor"
                         spellcheck="false"
                         placeholder="1&#10;00:00:00,500 --> 00:00:03,000&#10;Your subtitle text appears here..."
