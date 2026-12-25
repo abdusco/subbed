@@ -295,3 +295,26 @@ func TestYtDlpDoesNotUpdateTheOneInPath(t *testing.T) {
 	assert.Contains(t, result.Output, "from PATH")
 	assert.NotContains(t, readLog(t, log), "--update-to")
 }
+
+func TestYtDlpDownloadVideo(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "yt-dlp")
+	require.NoError(t, os.WriteFile(script, []byte(`#!/bin/sh
+echo "TITLE Sample X Video"
+echo "PROGRESS 50 100 NA"
+echo "PROGRESS 100 100 NA"
+echo "/tmp/2136114724777435206.mp4"
+`), 0o755))
+
+	ytdlp := newTestYtDlp(script)
+	var seen []float64
+	res, err := ytdlp.DownloadVideo(context.Background(), DownloadVideoParams{
+		VideoURL:  "https://x.com/Rainmaker1973/status/2136114724777435206",
+		Directory: dir,
+		Progress:  func(f float64) { seen = append(seen, f) },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Sample X Video", res.Title)
+	assert.Equal(t, "/tmp/2136114724777435206.mp4", res.Path)
+	assert.Equal(t, []float64{0.5, 1}, seen)
+}

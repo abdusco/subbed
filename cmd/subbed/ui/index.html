@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>subbed studio</title>
+        <link rel="stylesheet" href="/style.css" />
+        <script type="module" src="/app.js"></script>
+    </head>
+    <body>
+        <header class="topbar">
+            <div class="brand">
+                <span class="logo">S</span>
+                <span>subbed</span>
+                <span class="badge">studio</span>
+            </div>
+            <form id="load-form" class="load-form">
+                <input
+                    id="source-input"
+                    type="text"
+                    placeholder="Paste a video URL (X, YouTube, TikTok, Vimeo, Reddit...) or local file path"
+                    autocomplete="off"
+                />
+                <button class="btn btn-primary" type="submit">Load</button>
+            </form>
+            <span id="out-dir-badge" class="out-badge" title="Output folder"></span>
+        </header>
+
+        <div id="toast" class="toast hidden" role="status"></div>
+
+        <main class="workspace">
+            <!-- Left column: Video preview + style picker + export -->
+            <section class="left-col">
+                <div id="video-banner" class="banner hidden"></div>
+
+                <div class="video-head">
+                    <h1 id="video-title" class="video-title">No video loaded</h1>
+                    <span id="video-meta" class="meta"></span>
+                </div>
+
+                <div id="stage" class="stage">
+                    <div id="stage-empty" class="stage-empty">
+                        <p>Paste any yt-dlp URL above or run <code>subbed &lt;url&gt;</code> from your terminal.</p>
+                    </div>
+                    <div id="stage-loading" class="stage-empty hidden">
+                        <span class="spinner"></span>
+                        <p id="download-label">Downloading video...</p>
+                        <progress id="download-progress" max="100" value="0"></progress>
+                    </div>
+                    <div id="player-wrap" class="player-wrap hidden">
+                        <video id="video" controls playsinline></video>
+                        <canvas id="overlay" class="overlay"></canvas>
+                    </div>
+                </div>
+
+                <!-- Hard-coded subtitle style editor -->
+                <section id="style-card" class="card">
+                    <div class="card-head">
+                        <h2>Hard-coded subtitle style</h2>
+                        <div id="preset-buttons" class="presets"></div>
+                    </div>
+
+                    <div class="style-grid">
+                        <label class="field">
+                            <span>Font</span>
+                            <select id="style-font">
+                                <option value="sans">Sans-serif</option>
+                                <option value="rounded">Rounded</option>
+                                <option value="serif">Serif</option>
+                                <option value="mono">Monospace</option>
+                            </select>
+                        </label>
+
+                        <label class="field">
+                            <span>Size (<output id="style-size-out">4.6%</output>)</span>
+                            <input id="style-size" type="range" min="2.5" max="9" step="0.2" value="4.6" />
+                        </label>
+
+                        <label class="field">
+                            <span>Position from bottom (<output id="style-margin-out">7%</output>)</span>
+                            <input id="style-margin" type="range" min="2" max="45" step="1" value="7" />
+                        </label>
+
+                        <label class="field">
+                            <span>Backdrop</span>
+                            <select id="style-bgmode">
+                                <option value="box">Background box</option>
+                                <option value="outline">Outline</option>
+                                <option value="shadow">Drop shadow</option>
+                                <option value="none">None</option>
+                            </select>
+                        </label>
+
+                        <label class="field">
+                            <span>Text color</span>
+                            <input id="style-color" type="color" value="#ffffff" />
+                        </label>
+
+                        <label class="field">
+                            <span>Box / Outline color</span>
+                            <input id="style-accent-color" type="color" value="#000000" />
+                        </label>
+
+                        <label class="field" id="box-opacity-field">
+                            <span>Box opacity (<output id="style-opacity-out">72%</output>)</span>
+                            <input id="style-opacity" type="range" min="0" max="1" step="0.04" value="0.72" />
+                        </label>
+
+                        <label class="field" id="outline-width-field">
+                            <span>Outline width (<output id="style-outline-out">0.16</output>)</span>
+                            <input id="style-outline" type="range" min="0" max="0.3" step="0.02" value="0.16" />
+                        </label>
+
+                        <label class="field checkbox-field">
+                            <input id="style-bold" type="checkbox" checked />
+                            <span>Bold text</span>
+                        </label>
+
+                        <label class="field checkbox-field">
+                            <input id="preview-sample" type="checkbox" />
+                            <span>Show sample text when paused between cues</span>
+                        </label>
+                    </div>
+                </section>
+
+                <!-- Export controls -->
+                <section class="card">
+                    <div class="card-head">
+                        <h2>Export</h2>
+                        <span id="export-hint" class="hint"></span>
+                    </div>
+                    <div class="export-actions">
+                        <button id="btn-export-hard" class="btn btn-primary" type="button" disabled>
+                            Export Hard-coded MP4
+                        </button>
+                        <button id="btn-export-soft" class="btn" type="button" disabled>
+                            Export Soft-coded MP4
+                        </button>
+                        <button id="btn-export-srt" class="btn" type="button" disabled>
+                            Save &amp; Download SRT
+                        </button>
+                    </div>
+                    <div id="exports-list" class="exports-list"></div>
+                </section>
+            </section>
+
+            <!-- Right column: Tracks, AI Transcribe/Translate, SRT Editor -->
+            <aside class="right-col">
+                <section id="task-card" class="card task-card hidden">
+                    <div class="task-row">
+                        <strong id="task-stage">Working...</strong>
+                        <span id="task-percent">0%</span>
+                    </div>
+                    <progress id="task-progress" max="100" value="0"></progress>
+                    <p id="task-error" class="error-text hidden"></p>
+                </section>
+
+                <section class="card">
+                    <div class="card-head">
+                        <h2>Subtitle tracks</h2>
+                        <label class="btn btn-small file-btn">
+                            Upload SRT/VTT
+                            <input id="file-upload" type="file" accept=".srt,.vtt" hidden />
+                        </label>
+                    </div>
+
+                    <div id="tracks-list" class="tracks-list"></div>
+
+                    <div class="divider"></div>
+
+                    <div class="ai-section">
+                        <h3>Transcribe audio</h3>
+                        <p id="api-key-warning" class="hint error-text hidden">
+                            Set OPENROUTER_API_KEY in your environment to use AI transcription and translation.
+                        </p>
+                        <div class="inline-form">
+                            <select id="transcribe-lang">
+                                <option value="">Auto-detect language</option>
+                            </select>
+                            <button id="btn-transcribe" class="btn btn-primary" type="button" disabled>Transcribe</button>
+                        </div>
+                    </div>
+
+                    <div class="divider"></div>
+
+                    <div class="ai-section">
+                        <h3>Translate active track</h3>
+                        <div class="inline-form">
+                            <select id="translate-lang"></select>
+                            <button id="btn-translate" class="btn" type="button" disabled>Translate</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="card editor-card">
+                    <div class="card-head">
+                        <h2>SRT Editor</h2>
+                        <div class="editor-actions">
+                            <span id="editor-status" class="hint"></span>
+                            <button id="btn-new-srt" class="btn btn-small" type="button">New blank</button>
+                            <button id="btn-save-srt" class="btn btn-primary btn-small" type="button" disabled>Save</button>
+                        </div>
+                    </div>
+                    <textarea
+                        id="srt-editor"
+                        class="srt-editor"
+                        spellcheck="false"
+                        placeholder="1&#10;00:00:00,500 --> 00:00:03,000&#10;Your subtitle text appears here..."
+                    ></textarea>
+                </section>
+            </aside>
+        </main>
+    </body>
+</html>

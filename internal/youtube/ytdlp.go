@@ -184,7 +184,10 @@ func (y *YtDlp) Update(ctx context.Context) (UpdateResult, error) {
 }
 
 // progressPrefix starts the progress lines that yt-dlp is asked to print, so they can't be mistaken for the file path.
-const progressPrefix = "PROGRESS "
+const (
+	progressPrefix = "PROGRESS "
+	titlePrefix    = "TITLE "
+)
 
 // parseProgress reads a "PROGRESS <downloaded> <total> <estimated total>" line, where the sizes are bytes or "NA".
 // It returns the fraction that is downloaded; ok is false for any other line or when no total is known.
@@ -269,6 +272,75 @@ func (y *YtDlp) DownloadAudio(ctx context.Context, p DownloadAudioParams) (strin
 		return "", errors.New("yt-dlp did not report the downloaded file")
 	}
 	return path, nil
+}
+
+type DownloadVideoParams struct {
+	VideoURL    string
+	Directory   string
+	CookiesFile string
+	Progress    func(float64)
+}
+
+type DownloadVideoResult struct {
+	Path  string
+	Title string
+}
+
+// DownloadVideo downloads the best MP4-compatible video+audio stream for any yt-dlp-supported URL into directory
+// and returns the downloaded file path and video title.
+func (y *YtDlp) DownloadVideo(ctx context.Context, p DownloadVideoParams) (DownloadVideoResult, error) {
+	y.mutex.RLock()
+	defer y.mutex.RUnlock()
+
+	arguments := []string{
+		"--no-playlist", "--newline",
+		"--progress", "--progress-template", "download:" + progressPrefix + "%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
+		"--format", "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+		"--merge-output-format", "mp4",
+		"--output", filepath.Join(p.Directory, "%(id)s.%(ext)s"),
+		"--no-simulate",
+		"--print", "before_dl:" + titlePrefix + "%(title)s",
+		"--print", "after_move:filepath",
+	}
+	if _, err := y.lookPath("node"); err == nil {
+		arguments = append(arguments, "--js-runtimes", "node")
+	}
+	arguments = append(arguments, "--remote-components", "ejs:github")
+	if p.CookiesFile != "" {
+		arguments = append(arguments, "--cookies", p.CookiesFile)
+	}
+	arguments = append(arguments, "--", p.VideoURL)
+
+	var result DownloadVideoResult
+	stdout := &lineWriter{emit: func(line string) {
+		if strings.HasPrefix(line, progressPrefix) {
+			if fraction, ok := parseProgress(line); ok && p.Progress != nil {
+				p.Progress(fraction)
+			}
+			return
+		}
+		if title, ok := strings.CutPrefix(line, titlePrefix); ok {
+			result.Title = strings.TrimSpace(title)
+			return
+		}
+		result.Path = line
+	}}
+	stderr := &lineWriter{emit: func(line string) {
+		logger.FromCtx(ctx).Debug("yt-dlp: " + line)
+	}}
+	command := exec.CommandContext(ctx, y.binary().Path, arguments...)
+	command.Stdout, command.Stderr = stdout, stderr
+	stopWithChildren(command)
+	err := command.Run()
+	stdout.Flush()
+	stderr.Flush()
+	if err != nil {
+		return DownloadVideoResult{}, fmt.Errorf("yt-dlp failed: %w: %s", err, stderr.Last())
+	}
+	if result.Path == "" {
+		return DownloadVideoResult{}, errors.New("yt-dlp did not report the downloaded file")
+	}
+	return result, nil
 }
 
 // lineWriter splits what is written to it into lines, skipping blank ones.

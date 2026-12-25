@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -75,4 +76,31 @@ func FormatTimestamp(seconds float64) string {
 // Timeline formats a start and end time in seconds as an SRT time line.
 func Timeline(start, end float64) string {
 	return FormatTimestamp(start) + " --> " + FormatTimestamp(end)
+}
+
+// VTTToSRT converts WebVTT text to SRT: it drops the header, numbers the cues and uses commas in timestamps.
+func VTTToSRT(vtt string) string {
+	vtt = strings.TrimPrefix(vtt, "\xef\xbb\xbf")
+	vtt = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(vtt)
+	lines := strings.Split(vtt, "\n")
+	var srtLines []string
+	counter := 1
+	skipHeader := true
+
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if skipHeader {
+			if strings.HasPrefix(line, "WEBVTT") || strings.HasPrefix(line, "NOTE") || line == "" {
+				continue
+			}
+			skipHeader = false
+		}
+		if strings.Contains(line, "-->") {
+			srtLines = append(srtLines, strconv.Itoa(counter))
+			counter++
+			line = strings.ReplaceAll(line, ".", ",")
+		}
+		srtLines = append(srtLines, line)
+	}
+	return strings.Join(srtLines, "\n")
 }

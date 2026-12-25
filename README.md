@@ -118,6 +118,22 @@ If a video has no subtitles in your library, it still plays, using YouTube's own
 
 The admin page is a progressive web app. In Chrome, Edge or Safari use **Install** (or **Add to Home Screen**) to add it to your desktop or phone. It opens quickly and the interface loads even when you're offline, but adding videos and uploading subtitles needs a connection to your server.
 
+### Local CLI studio (other platforms & video export)
+
+To subtitle videos from other platforms supported by `yt-dlp` (such as X/Twitter, TikTok, Instagram, Vimeo, or Reddit) or a local video file, use the CLI under `cmd/subbed`:
+
+```bash
+go run ./cmd/subbed https://x.com/Rainmaker1973/status/2136114724777435206
+```
+
+It downloads the video locally and opens a browser studio where you can:
+
+- transcribe and translate subtitles (using `OPENROUTER_API_KEY`) or upload/edit SRT files directly,
+- preview and customize hard-coded subtitle styles (presets, font, size, color, box/outline/shadow, position),
+- export **hard-coded MP4**, **soft-coded MP4**, or **SRT** files (saved to `--out`, defaulting to the current directory, and downloadable from the browser).
+
+Common flags: `--out <dir>`, `--cookies <cookies.txt>`, `--no-open`, `--addr <host:port>`.
+
 ### Language and appearance
 
 Both pages follow your browser language (English or Turkish) and your system's light or dark theme. Change either from the settings button in the top bar. The choice is saved in your browser.
