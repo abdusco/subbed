@@ -28,7 +28,7 @@ import (
 	"subbed/internal/youtube"
 )
 
-//go:embed static/*
+//go:embed static/*.html static/*.js static/*.json static/admin static/player
 var embeddedStatic embed.FS
 
 const (
@@ -341,7 +341,7 @@ func servePage(name string) echo.HandlerFunc {
 func serveStatic(debug bool) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		name := path.Clean("/" + c.Param("*"))[1:]
-		if !fs.ValidPath(name) || name == adminOnlyFile {
+		if !fs.ValidPath(name) || name == adminOnlyFile || strings.HasSuffix(name, ".go") {
 			return echo.ErrNotFound
 		}
 		if debug {

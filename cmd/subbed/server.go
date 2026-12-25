@@ -22,6 +22,7 @@ import (
 	"subbed/internal/logger"
 	"subbed/internal/subtitle"
 	"subbed/internal/youtube"
+	"subbed/static"
 )
 
 //go:embed ui/*
@@ -130,9 +131,8 @@ func (s *studio) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	fileServer := http.FileServer(http.FS(uiFS))
-
-	mux.Handle("GET /", fileServer)
+	mux.Handle("GET /", http.FileServerFS(uiFS))
+	mux.Handle("GET /static/", http.StripPrefix("/static", http.FileServerFS(static.Libraries)))
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/load", s.handleLoad)
 	mux.HandleFunc("POST /api/download", s.handleDownload)
